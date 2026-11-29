@@ -105,4 +105,38 @@ describe("parse_agent_config", () => {
       }),
     ).toThrow(/duplicate provider name/);
   });
+
+  it("keeps inclusive numeric bounds and rejects empty identity, case-folded enums, and a zero budget", () => {
+    const accepted = parse_agent_config({
+      providers: [{ ...minimal_providers[0], timeout_ms: 1 }],
+      agent_name: "lich",
+      theme: "lich",
+      log_level: "error",
+      temperature: 0,
+      max_tokens: 1,
+      context_budget_tokens: 1,
+      compress_threshold: 0.1,
+    });
+    expect(accepted.temperature).toBe(0);
+    expect(accepted.max_tokens).toBe(1);
+    expect(accepted.context_budget_tokens).toBe(1);
+    expect(accepted.compress_threshold).toBe(0.1);
+    expect(accepted.providers[0]?.timeout_ms).toBe(1);
+    expect(parse_agent_config({ providers: minimal_providers, temperature: 2, compress_threshold: 0.95 }).compress_threshold).toBe(0.95);
+
+    expect(() => parse_agent_config({ providers: minimal_providers, agent_name: "" })).toThrow(/agent_name/);
+    expect(() => parse_agent_config({ providers: minimal_providers, theme: "" })).toThrow(/theme/);
+    expect(() => parse_agent_config({ providers: minimal_providers, log_level: "INFO" })).toThrow(/log_level/);
+    expect(() => parse_agent_config({ providers: minimal_providers, log_level: "trace" })).toThrow(/log_level/);
+    expect(() => parse_agent_config({ providers: minimal_providers, context_budget_tokens: 0 })).toThrow(/context_budget_tokens/);
+    expect(() => parse_agent_config({ providers: minimal_providers, compress_threshold: 0.96 })).toThrow(/compress_threshold/);
+    expect(() => parse_agent_config({ providers: minimal_providers, temperature: -0.01 })).toThrow(/temperature/);
+    expect(() => parse_agent_config({ providers: [{ ...minimal_providers[0], timeout_ms: 0 }] })).toThrow(/timeout_ms/);
+    expect(() =>
+      parse_agent_config({
+        providers: minimal_providers,
+        gateway: { platforms: ["Telegram"] },
+      }),
+    ).toThrow(/Telegram/);
+  });
 });
