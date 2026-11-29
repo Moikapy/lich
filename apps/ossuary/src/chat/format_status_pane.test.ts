@@ -30,6 +30,13 @@ describe("format_status_pane_fields", () => {
     expect(fields.session_path).toBe("—");
     expect(fields.connection).toBe("connecting");
   });
+
+  it("labels a connection error and falls back when the message is missing", () => {
+    expect(format_status_pane_fields({ status: "error", error: "socket closed" }, INITIAL_UI_STATE, "m").connection).toBe(
+      "error: socket closed",
+    );
+    expect(format_status_pane_fields({ status: "error" }, INITIAL_UI_STATE, "m").connection).toBe("error: gateway");
+  });
 });
 
 describe("format_token_count", () => {

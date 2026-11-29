@@ -60,7 +60,7 @@ vi.mock("../src/gateway.js", () => ({
 
 import { parse_agent_config } from "../src/agent/config.js";
 import { config_search_paths, existing_config_path, global_config_path, load_layered_config, project_config_path, write_lich_config } from "../src/cli_config.js";
-import { read_platform_token } from "../src/gateway/token_env.js";
+import { platform_token_env, read_platform_token } from "../src/gateway/token_env.js";
 import { build_setup_config, collect_setup_answers } from "../src/setup_wizard.js";
 import { run_cli } from "../src/cli.js";
 import { tui_banner_text } from "../src/tui/state.js";
@@ -882,6 +882,59 @@ describe("setup wizard fields", () => {
       expect(read_platform_token(forged, "twitch")).toBeUndefined();
     } finally {
       delete process.env["sk-live"];
+    }
+  });
+
+  it("uses the historical token env for a blank override and refuses a whitespace name", () => {
+    const previous = {
+      telegram: process.env.LICH_TELEGRAM_BOT_TOKEN,
+      discord: process.env.LICH_DISCORD_BOT_TOKEN,
+      named: process.env.MY_TG_TOKEN,
+    };
+    process.env.LICH_TELEGRAM_BOT_TOKEN = "default-secret";
+    process.env.LICH_DISCORD_BOT_TOKEN = "discord-default";
+    process.env.MY_TG_TOKEN = "";
+    try {
+      const blank = {
+        gateway: { token_envs: { telegram: "" } },
+      } as unknown as Parameters<typeof read_platform_token>[0];
+      expect(platform_token_env(blank, "telegram")).toBe("LICH_TELEGRAM_BOT_TOKEN");
+      expect(read_platform_token(blank, "telegram")).toBe("default-secret");
+      expect(platform_token_env(blank, "slack")).toBe("");
+      expect(read_platform_token(blank, "slack")).toBeUndefined();
+
+      const space = {
+        gateway: { token_envs: { telegram: " " } },
+      } as unknown as Parameters<typeof read_platform_token>[0];
+      expect(platform_token_env(space, "telegram")).toBe("");
+      expect(read_platform_token(space, "telegram")).toBeUndefined();
+
+      const named_empty = {
+        gateway: { token_envs: { telegram: "MY_TG_TOKEN" } },
+      } as unknown as Parameters<typeof read_platform_token>[0];
+      expect(platform_token_env(named_empty, "telegram")).toBe("MY_TG_TOKEN");
+      expect(read_platform_token(named_empty, "telegram")).toBeUndefined();
+
+      const named_missing = {
+        gateway: { token_envs: { discord: "MY_MISSING_TOKEN" } },
+      } as unknown as Parameters<typeof read_platform_token>[0];
+      expect(read_platform_token(named_missing, "discord")).toBeUndefined();
+    } finally {
+      if (previous.telegram === undefined) {
+        delete process.env.LICH_TELEGRAM_BOT_TOKEN;
+      } else {
+        process.env.LICH_TELEGRAM_BOT_TOKEN = previous.telegram;
+      }
+      if (previous.discord === undefined) {
+        delete process.env.LICH_DISCORD_BOT_TOKEN;
+      } else {
+        process.env.LICH_DISCORD_BOT_TOKEN = previous.discord;
+      }
+      if (previous.named === undefined) {
+        delete process.env.MY_TG_TOKEN;
+      } else {
+        process.env.MY_TG_TOKEN = previous.named;
+      }
     }
   });
 
