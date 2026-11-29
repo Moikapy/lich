@@ -240,6 +240,12 @@ function attach_client(
   // Replies across lanes can interleave; clients match them by JSON-RPC id.
   // prompt.abort is on no lane. It must run while prompt.submit is still
   // awaiting the model; waiting would deadlock a hung run with its own cancel.
+  // An oversized or invalid frame makes ws emit 'error' and close. With no
+  // listener, Node treats that as an uncaught exception and exits, so one
+  // huge client frame takes down every session on this process.
+  client.on("error", (error: Error) => {
+    logger.warn("serve client socket error", error);
+  });
   const tails = new Map<string, Promise<void>>();
   const track = (chain: Promise<void>): void => {
     inflight.add(chain);
