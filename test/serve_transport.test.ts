@@ -524,6 +524,42 @@ describe("serve websocket transport", () => {
       ws.close();
     }
   });
+
+  it("stays up when a client sends a frame over the payload cap", async () => {
+    const crashes: string[] = [];
+    const on_uncaught = (error: Error): void => {
+      crashes.push(error.message);
+    };
+    process.on("uncaughtException", on_uncaught);
+    const server = create_serve_server({ port: 0, boot_stdout: null });
+    servers.push(server);
+    try {
+      const boot = await server.start();
+      const url = `ws://127.0.0.1:${boot.port}/?token=${encodeURIComponent(boot.token)}`;
+      const ws = await open_ws(url);
+      ws.on("error", () => undefined);
+      const closed = new Promise<void>((resolve) => {
+        ws.once("close", () => resolve());
+      });
+      // One byte over the server maxPayload (1 MiB). ws emits 'error' and closes.
+      ws.send("x".repeat((1 << 20) + 1));
+      await closed;
+      expect(crashes).toEqual([]);
+      const result = await rpc_over_ws(boot.port, boot.token, {
+        jsonrpc: "2.0",
+        id: 1,
+        method: "health",
+        params: {},
+      });
+      expect(result).toEqual({
+        jsonrpc: "2.0",
+        id: 1,
+        result: expect.objectContaining({ status: "ok" }),
+      });
+    } finally {
+      process.off("uncaughtException", on_uncaught);
+    }
+  });
 });
 
 async function rpc_over_ws(
