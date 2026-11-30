@@ -129,6 +129,25 @@ describe("gatekeeper plugin", () => {
     expect(innocent?.block).toBeUndefined();
   });
 
+  it("blocks commit and push when whitespace before the verb is not a space", async () => {
+    const plugin = gatekeeper_plugin(true);
+    const state = new Map<string, unknown>();
+    const blocked: Array<[string, string]> = [
+      ["git\ncommit -m x", "commit"],
+      ["git\r\npush origin", "push"],
+      ["git\tcommit", "commit"],
+      ["echo\t--push", "--push"],
+    ];
+    for (const [command, token] of blocked) {
+      const verdict = await plugin.hooks?.before_tool_call?.(before_info("terminal", { command }), ctx_for(state));
+      expect(verdict, command).toEqual({ block: true, reason: `git_denylist: ${token}` });
+    }
+    for (const command of ["echo\ncommitment", "git\ncommitter", "git\tlog"]) {
+      const verdict = await plugin.hooks?.before_tool_call?.(before_info("terminal", { command }), ctx_for(state));
+      expect(verdict, command).toEqual({});
+    }
+  });
+
   it("vetoes commit-tree hidden in a git alias and allows an innocent ls", async () => {
     const plugin = gatekeeper_plugin(true);
     const state = new Map<string, unknown>();

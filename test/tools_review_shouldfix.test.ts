@@ -239,6 +239,43 @@ describe("S-9 HTTP stream clamp", () => {
     expect(reads).toBeLessThan(10);
   });
 
+  it("keeps a body that ends on the byte budget", async () => {
+    const payload = new Uint8Array(8).fill(66);
+    let opened = false;
+    const stream = new ReadableStream<Uint8Array>({
+      pull(controller) {
+        if (opened === false) {
+          opened = true;
+          controller.enqueue(payload);
+          return;
+        }
+        controller.close();
+      },
+    });
+    const clamped = await read_clamped_text(new Response(stream), payload.byteLength);
+    expect(clamped.truncated).toBe(false);
+    expect(clamped.bytes_read).toBe(payload.byteLength);
+    expect(clamped.text).toBe("B".repeat(payload.byteLength));
+  });
+
+  it("clamps text when the response has no body stream", async () => {
+    const empty = await read_clamped_text(new Response(null), 4);
+    expect(empty).toEqual({ text: "", bytes_read: 0, truncated: false });
+    const over = await read_clamped_text({ body: null, text: async () => "abcdef" } as Response, 4);
+    expect(over).toEqual({ text: "abcd", bytes_read: 4, truncated: true });
+    const exact = await read_clamped_text({ body: null, text: async () => "abcd" } as Response, 4);
+    expect(exact).toEqual({ text: "abcd", bytes_read: 4, truncated: false });
+  });
+
+  it("rejects when the body stream errors", async () => {
+    const stream = new ReadableStream<Uint8Array>({
+      pull() {
+        throw new Error("stream broke");
+      },
+    });
+    await expect(read_clamped_text(new Response(stream), 100)).rejects.toThrow(/stream broke/);
+  });
+
   it("fetch_url clamps when content-length exceeds the byte budget", async () => {
     const work = await make_temp_dir();
     const executor = make_executor(work);
