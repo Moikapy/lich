@@ -240,6 +240,9 @@ describe("executor", () => {
     expect(error_json.startsWith("{") === true).toBe(true);
     expect(error_json.includes("bad") === true).toBe(true);
     expect(ToolExecutor.format_result({ ok: true, output: "plain" })).toBe("plain");
+    expect(ToolExecutor.format_result({ ok: false, output: "partial", error: "" })).toBe("partial");
+    const noted = ToolExecutor.format_result({ ok: true, output: "kept", error: "note" });
+    expect(noted).toBe('{"ok":true,"output":"kept","error":"note"}');
   });
 
   it("honors a tool-declared timeout_ms over the 30s default", async () => {

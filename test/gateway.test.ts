@@ -28,7 +28,7 @@ import { note_partial_messages } from "../src/agent/loop.js";
 import { GatewayBus } from "../src/gateway/bus.js";
 import type { Agent, AgentRunResult } from "../src/agent/agent.js";
 import type { Message, Usage } from "../src/providers/types.js";
-import type { GatewayReply } from "../src/gateway/types.js";
+import { sanitize_agent_error, type GatewayReply } from "../src/gateway/types.js";
 import { TMP_BASE } from "./helpers/tmp_base.js";
 
 const usage_zero: Usage = { prompt_tokens: 0, completion_tokens: 0, total_tokens: 0 };
@@ -1171,6 +1171,15 @@ describe("gateway format", () => {
     expect(text.endsWith("_tokens: 7_")).toBe(true);
   });
 
+  it("caps a sanitized agent error at 300 characters and replaces a blank message", () => {
+    const marker = "TAIL";
+    const capped = sanitize_agent_error(new Error(`${"a".repeat(300)}${marker}`));
+    expect(capped).toBe(`agent error: ${"a".repeat(300)}`);
+    expect(capped.includes(marker)).toBe(false);
+    expect(sanitize_agent_error(new Error("  \n\t"))).toBe("agent error: unknown");
+    expect(sanitize_agent_error("  boom\nline  ")).toBe("agent error: boom line");
+  });
+
   it("omits the footer when usage is missing or zero", () => {
     expect(format_agent_reply("answer", undefined, "discord")).toBe("answer");
     expect(format_agent_reply("answer", usage_zero, "discord")).toBe("answer");
@@ -1199,6 +1208,10 @@ describe("telegram splitting", () => {
     const chunks = split_text(text, TELEGRAM_MAX_MESSAGE_CHARS);
     expect(chunks.length).toBe(2);
     expect(chunks[0]?.includes("\n")).toBe(false);
+  });
+
+  it("cuts on a newline sitting at the cap instead of an earlier space", () => {
+    expect(split_text("ab cd\nxyz", 5)).toEqual(["ab cd", "xyz"]);
   });
 
   it("hard-cuts a token that has no whitespace inside the declared cap", () => {

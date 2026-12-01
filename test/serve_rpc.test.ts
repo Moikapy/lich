@@ -126,6 +126,32 @@ describe("serve rpc framing", () => {
     }
   });
 
+  it("echoes a zero or empty id and rejects a boolean id", async () => {
+    const zero = await dispatch(JSON.stringify({ jsonrpc: "2.0", id: 0, method: "health" }));
+    expect(zero.calls).toEqual([]);
+    expect(zero.body).toEqual({
+      jsonrpc: "2.0",
+      id: 0,
+      result: expect.objectContaining({ status: "ok", version: "9.9.9" }),
+    });
+
+    const empty = await dispatch(JSON.stringify({ jsonrpc: "2.0", id: "", method: "health" }));
+    expect(empty.calls).toEqual([]);
+    expect(empty.body).toEqual({
+      jsonrpc: "2.0",
+      id: "",
+      result: expect.objectContaining({ status: "ok", version: "9.9.9" }),
+    });
+
+    const boolean_id = await dispatch(
+      JSON.stringify({ jsonrpc: "2.0", id: false, method: "health" }),
+    );
+    expect(boolean_id.calls).toEqual([]);
+    expect(boolean_id.body).toEqual(
+      rpc_error(null, SERVE_ERROR_CODES.INVALID_REQUEST, "Invalid Request"),
+    );
+  });
+
   it("answers health for a null id and for empty params", async () => {
     const null_id = await dispatch(JSON.stringify({ jsonrpc: "2.0", id: null, method: "health" }));
     expect(null_id.calls).toEqual([]);
