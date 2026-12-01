@@ -506,6 +506,27 @@ describe("run_conversation", () => {
     expect(seen[1]).toHaveLength(2);
   });
 
+  it("keeps a failed tool's raw output when the result has no error string", async () => {
+    const runner: ToolRunner = {
+      execute: async () => ({ ok: false, output: "partial text" }),
+    };
+    const chat = make_chat_queue([
+      result("", [{ id: "t8", name: "shell", args: {} }]),
+      result("recovered"),
+    ]);
+    const deps: LoopDeps = { chat, tools: runner, definitions: () => [] };
+
+    const outcome = await run_conversation(deps, [{ role: "user", content: "try" }], { max_turns: 3 });
+
+    const tool_message = outcome.messages.find((message) => message.role === "tool");
+    expect(tool_message).toBeDefined();
+    if (tool_message?.role === "tool") {
+      expect(tool_message.content).toBe("partial text");
+      expect(tool_message.is_error).toBe(true);
+    }
+    expect(outcome.stopped_reason).toBe("final");
+  });
+
   it("wraps failing tool results in is_error tool messages", async () => {
     const runner: ToolRunner = {
       execute: async () => ({ ok: false, output: "partial", error: "boom" }),

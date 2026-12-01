@@ -267,6 +267,9 @@ describe("error_text", () => {
     expect(error_text({ message: 12 })).toBe("unknown error");
     expect(error_text(new Error("live"))).toBe("live");
     expect(error_text("plain")).toBe("plain");
+    expect(error_text({ message: "" })).toBe("unknown error");
+    expect(error_text(null)).toBe("null");
+    expect(error_text(0)).toBe("0");
   });
 });
 
