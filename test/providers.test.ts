@@ -292,6 +292,47 @@ describe("openai compat provider", () => {
     expect((too_large_failure as ProviderError).kind).toBe("overflow");
   });
 
+  it("sums omitted total_tokens and keeps an explicit total, including zero", async () => {
+    const omitted = mock_fetch(() => ({
+      status: 200,
+      body: {
+        choices: [{ message: { role: "assistant", content: "hi" }, finish_reason: "stop" }],
+        usage: { prompt_tokens: 3, completion_tokens: 4 },
+      },
+    }));
+    const omitted_result = await new OpenAICompatProvider(openai_config({ fetch_fn: omitted.fetch_fn })).chat(
+      [{ role: "user", content: "go" }],
+      [],
+    );
+    expect(omitted_result.usage).toEqual({ prompt_tokens: 3, completion_tokens: 4, total_tokens: 7 });
+
+    const explicit_zero = mock_fetch(() => ({
+      status: 200,
+      body: {
+        choices: [{ message: { role: "assistant", content: "hi" }, finish_reason: "stop" }],
+        usage: { prompt_tokens: 9, completion_tokens: 1, total_tokens: 0 },
+      },
+    }));
+    const zero_result = await new OpenAICompatProvider(openai_config({ fetch_fn: explicit_zero.fetch_fn })).chat(
+      [{ role: "user", content: "go" }],
+      [],
+    );
+    expect(zero_result.usage).toEqual({ prompt_tokens: 9, completion_tokens: 1, total_tokens: 0 });
+
+    const authoritative = mock_fetch(() => ({
+      status: 200,
+      body: {
+        choices: [{ message: { role: "assistant", content: "hi" }, finish_reason: "stop" }],
+        usage: { prompt_tokens: 1, completion_tokens: 1, total_tokens: 9 },
+      },
+    }));
+    const kept = await new OpenAICompatProvider(openai_config({ fetch_fn: authoritative.fetch_fn })).chat(
+      [{ role: "user", content: "go" }],
+      [],
+    );
+    expect(kept.usage.total_tokens).toBe(9);
+  });
+
   it("defaults usage to zeros and unknown finish reasons", async () => {
     const { fetch_fn } = mock_fetch(() => ({
       status: 200,

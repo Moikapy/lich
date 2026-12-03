@@ -5,12 +5,14 @@ import type { Dirent } from "node:fs";
 import path from "node:path";
 import {
   clamp_output,
+  is_enoent as guard_is_enoent,
   optional_boolean_arg,
   optional_number_arg,
   require_string_arg,
   resolve_safe_path,
   with_timeout,
 } from "../src/tools/guard.js";
+import { is_enoent as fs_is_enoent } from "../src/util/fs.js";
 import { ToolExecutor } from "../src/tools/executor.js";
 import { default_tool_context, ToolRegistry } from "../src/tools/registry.js";
 import { builtin_toolset, register_builtin_tools } from "../src/tools/builtin/index.js";
@@ -124,6 +126,20 @@ describe("guard", () => {
     expect(relative.startsWith(tmp_root) === true).toBe(true);
     const absolute = resolve_safe_path(tmp_root, path.join(tmp_root, "inner.txt"));
     expect(absolute.startsWith(tmp_root) === true).toBe(true);
+  });
+
+  it("treats only an ENOENT code as a missing path", () => {
+    const enoent = Object.assign(new Error("missing"), { code: "ENOENT" });
+    const eacces = Object.assign(new Error("denied"), { code: "EACCES" });
+    const lowercase = { code: "enoent" };
+    for (const is_enoent of [guard_is_enoent, fs_is_enoent]) {
+      expect(is_enoent(enoent)).toBe(true);
+      expect(is_enoent(eacces)).toBe(false);
+      expect(is_enoent(lowercase)).toBe(false);
+      expect(is_enoent(new Error("ENOENT"))).toBe(false);
+      expect(is_enoent(null)).toBe(false);
+      expect(is_enoent("ENOENT")).toBe(false);
+    }
   });
 
   it("require_string_arg errors on missing/empty/non-string", () => {
