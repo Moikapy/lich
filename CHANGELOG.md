@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- MCP stdio on Bun: a child that exits while a write is still buffered no longer
+  crashes the process. Pending `stdin.write` / `flush` rejections (EPIPE) are
+  caught, the same way Node listens for `stdin` errors, and the session reports
+  `mcp closed the pipe`.
 - Serve: the package ships `schemas/serve-protocol.schema.json`, a JSON Schema
   of the wire protocol generated from `src/serve/protocol.ts`, for non-TS
   clients (#144).
