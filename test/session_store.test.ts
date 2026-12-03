@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { mkdir, mkdtemp, rm, stat, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { open_session, read_session_messages } from "../src/session/store.js";
 import { TMP_BASE } from "./helpers/tmp_base.js";
@@ -106,6 +106,34 @@ describe("read_session_messages", () => {
       expect(JSON.stringify(messages)).not.toContain("case");
       expect(JSON.stringify(messages)).not.toContain("missing-role");
       expect(messages[3]).toMatchObject({ role: "tool", tool_call_id: "c1", content: "kept-tool" });
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("keeps later turns when a record cannot be serialized as JSON", async () => {
+    await mkdir(TMP_BASE, { recursive: true });
+    const dir = await mkdtemp(path.join(TMP_BASE, "session-cycle-"));
+    try {
+      const handle = await open_session(dir, "cycle");
+      const cycle: { self?: unknown } = {};
+      cycle.self = cycle;
+      const ts = "2026-01-01T00:00:00.000Z";
+      await handle.append({ ts, kind: "meta", meta: { cycle } });
+      await handle.append({ ts, kind: "message", message: { role: "user", content: "kept-user" } });
+      await handle.append({ ts, kind: "meta", meta: { n: 1n } });
+      await handle.append({ ts, kind: "message", message: { role: "assistant", content: "kept-assistant" } });
+      const lines = (await readFile(handle.path, "utf8")).split("\n").filter((line) => line.length > 0);
+      expect(lines).toEqual([
+        "[object Object]",
+        JSON.stringify({ ts, kind: "message", message: { role: "user", content: "kept-user" } }),
+        "[object Object]",
+        JSON.stringify({ ts, kind: "message", message: { role: "assistant", content: "kept-assistant" } }),
+      ]);
+      expect(await read_session_messages(handle.path)).toEqual([
+        { role: "user", content: "kept-user" },
+        { role: "assistant", content: "kept-assistant" },
+      ]);
     } finally {
       await rm(dir, { recursive: true, force: true });
     }

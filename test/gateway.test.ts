@@ -1201,6 +1201,13 @@ describe("telegram splitting", () => {
     expect(chunks[0]?.includes("\n")).toBe(false);
   });
 
+  it("hard-cuts when the only space in the window is the first character", () => {
+    const chunks = split_text(" abcdef", 3);
+    expect(chunks).toEqual([" ab", "cde", "f"]);
+    expect(chunks.every((chunk) => chunk.length > 0)).toBe(true);
+    expect(chunks.join("")).toBe(" abcdef");
+  });
+
   it("hard-cuts a token that has no whitespace inside the declared cap", () => {
     const limit = TELEGRAM_MAX_MESSAGE_CHARS;
     const token = "x".repeat(limit + 25);
