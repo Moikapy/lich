@@ -55,6 +55,14 @@ describe("classify_error", () => {
   it("falls back to unknown", () => {
     expect(classify_error(new Error("boom"))).toBe("unknown");
     expect(classify_error("just a string")).toBe("unknown");
+    expect(classify_error({ name: 1 })).toBe("unknown");
+  });
+
+  it("maps TimeoutError to network so a timed-out fetch is retried", () => {
+    const timeout = new Error("the operation was aborted due to timeout");
+    timeout.name = "TimeoutError";
+    expect(classify_error(timeout)).toBe("network");
+    expect(classify_error({ name: "TimeoutError" })).toBe("network");
   });
 });
 
@@ -130,6 +138,24 @@ describe("run_with_retries", () => {
     expect(calls).toBe(2);
     expect(failure).toBeInstanceOf(ProviderError);
     expect((failure as ProviderError).kind).toBe("rate_limit");
+  });
+
+  it("runs one attempt when max_attempts is not positive and does not retry", async () => {
+    const success = await run_with_retries(() => Promise.resolve("ok"), { max_attempts: 0 });
+    expect(success).toBe("ok");
+    for (const max_attempts of [0, -3]) {
+      let calls = 0;
+      const failure = await run_with_retries(
+        () => {
+          calls += 1;
+          return Promise.reject(rate_limit_error("p"));
+        },
+        { max_attempts },
+      ).catch((error: unknown) => error);
+      expect(calls).toBe(1);
+      expect(failure).toBeInstanceOf(ProviderError);
+      expect((failure as ProviderError).kind).toBe("rate_limit");
+    }
   });
 
   it("rethrows immediately when the caller signal is already aborted", async () => {

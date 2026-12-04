@@ -231,6 +231,24 @@ describe("mcp refusal", () => {
     });
     expect(plan_stdio("redot", "redot", ["--script", "evil.gd"], work_dir)).toMatch(/refused redot args/);
   });
+
+  it("resolves a binary after an empty PATH segment and does not echo a missing path", async () => {
+    const work_dir = await temp_dir("mcp-path");
+    const bin_dir = path.join(work_dir, "bin");
+    await mkdir(bin_dir);
+    const binary = path.join(bin_dir, "labtool");
+    await writeFile(binary, "");
+    const env_path = `${path.delimiter}${bin_dir}`;
+    expect(plan_stdio("lab", "labtool", [], env_path)).toEqual({ command: binary, args: [] });
+    expect(plan_stdio("lab", binary, [], undefined)).toEqual({ command: binary, args: [] });
+    const missing = path.join(work_dir, "missing", "labtool");
+    const planned = plan_stdio("lab", "labtool-missing", [], env_path);
+    const slash_miss = plan_stdio("lab", missing, [], undefined);
+    expect(planned).toBe("mcp command not found");
+    expect(slash_miss).toBe("mcp command not found");
+    expect(planned).not.toContain(work_dir);
+    expect(slash_miss).not.toContain(missing);
+  });
 });
 
 describe("mcp catalog", () => {
