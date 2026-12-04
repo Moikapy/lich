@@ -215,7 +215,26 @@ describe("S-9 HTTP stream clamp", () => {
       status: 200,
       headers: { "content-length": String(50_000_000) },
     });
-    expect(() => reject_oversized_content_length(response, 1000)).toThrow(/body_too_large/);
+    expect(() => reject_oversized_content_length(response, 1000)).toThrow(
+      "body_too_large: content-length 50000000 exceeds 1000",
+    );
+  });
+
+  it("rejects content-length only when it is past the budget", () => {
+    const with_length = (value: string): Response =>
+      new Response(null, { status: 200, headers: { "content-length": value } });
+    expect(() => reject_oversized_content_length(with_length("1000"), 1000)).not.toThrow();
+    expect(() => reject_oversized_content_length(with_length("1001"), 1000)).toThrow(
+      "body_too_large: content-length 1001 exceeds 1000",
+    );
+    expect(() => reject_oversized_content_length(with_length("nope"), 1000)).not.toThrow();
+    expect(() => reject_oversized_content_length(with_length("-1"), 1000)).not.toThrow();
+    const stream = new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.close();
+      },
+    });
+    expect(() => reject_oversized_content_length(new Response(stream), 1000)).not.toThrow();
   });
 
   it("streams only up to the byte budget from a ReadableStream body", async () => {

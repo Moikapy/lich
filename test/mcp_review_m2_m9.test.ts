@@ -133,6 +133,23 @@ describe("mcp metadata bounds (M-9)", () => {
     });
   });
 
+  it("keeps a max-length name, uses the name when description is not text, and drops a non-boolean additionalProperties", () => {
+    const exact = "n".repeat(MCP_NAME_MAX);
+    const tools = parse_tools({
+      tools: [
+        {
+          name: exact,
+          inputSchema: { type: "object", additionalProperties: "false", required: [] },
+        },
+        { name: "num", description: 4, inputSchema: { type: "object" } },
+      ],
+    });
+    expect(tools.map((tool) => tool.name)).toEqual([exact, "num"]);
+    expect(tools[0]?.description).toBe(exact);
+    expect(tools[0]?.parameters).toEqual({ type: "object", required: [] });
+    expect(tools[1]?.description).toBe("num");
+  });
+
   it("rejects a tools/list body that is not an object with a tools array", () => {
     expect(() => parse_tools(null)).toThrow(/mcp tools\/list rejected/);
     expect(() => parse_tools({ tools: {} })).toThrow(/mcp tools\/list rejected/);
@@ -146,6 +163,20 @@ describe("mcp metadata bounds (M-9)", () => {
     ).toBe("[image omitted]\nok");
     expect(() => content_text({ isError: true, content: [] })).toThrow("mcp tool failed");
     expect(content_text("nope")).toBe("");
+    expect(
+      content_text({
+        content: [
+          { type: "text", text: "one" },
+          { type: "text", text: 12 },
+          { type: "text", text: "two" },
+        ],
+      }),
+    ).toBe("one\ntwo");
+    expect(content_text({ content: "not-an-array" })).toBe("");
+    expect(content_text({ isError: "true", content: [{ type: "text", text: "kept" }] })).toBe("kept");
+    expect(() =>
+      content_text({ isError: true, content: [{ type: "image", data: "abc" }] }),
+    ).toThrow("[image omitted]");
   });
 
   it("delivers a queued line to a waiting reader and ends readers on close", async () => {
