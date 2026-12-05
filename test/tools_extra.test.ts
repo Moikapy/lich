@@ -299,6 +299,34 @@ describe("web_search", () => {
     expect(thrown.ok).toBe(false);
     expect(thrown.error?.startsWith("search_failed:")).toBe(true);
   });
+
+  it("strips decoded tags, keeps a redirect with no uddg, and returns a bad percent sequence raw", async () => {
+    const html = [
+      "<html><body>",
+      '<a class="result__a" href="/l/?uddg=https%3A%2F%2Fexample.com%2Fa">&lt;b&gt;Hi&lt;/b&gt;</a>',
+      '<a class="result__a" href="//duckduckgo.com/l/?rut=1">Plain</a>',
+      '<a class="result__a" href="//duckduckgo.com/l/?uddg=%ZZ">Broken</a>',
+      "</body></html>",
+    ].join("");
+    stub_fetch(vi.fn(async () => fake_response(html, { headers: { "content-type": "text/html" } })));
+    const result = await executor.execute("web_search", { query: "example" });
+    expect(result.ok).toBe(true);
+    expect(result.output.includes("1. Hi")).toBe(true);
+    expect(result.output.includes("https://example.com/a")).toBe(true);
+    expect(result.output.includes("<b>")).toBe(false);
+    expect(result.output.includes("2. Plain")).toBe(true);
+    expect(result.output.includes("//duckduckgo.com/l/?rut=1")).toBe(true);
+    expect(result.output.includes("3. Broken")).toBe(true);
+    expect(result.output.includes("%ZZ")).toBe(true);
+  });
+
+  it("returns one result when max_results is zero", async () => {
+    stub_fetch(vi.fn(async () => fake_response(DDG_HTML, { headers: { "content-type": "text/html" } })));
+    const result = await executor.execute("web_search", { query: "nodejs", max_results: 0 });
+    expect(result.ok).toBe(true);
+    expect(result.output.includes("1. Node.js & More")).toBe(true);
+    expect(result.output.includes("2. ")).toBe(false);
+  });
 });
 
 describe("http_request", () => {

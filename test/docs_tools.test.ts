@@ -3,7 +3,7 @@ import { mkdir, mkdtemp, readdir, rmdir, unlink, writeFile } from "node:fs/promi
 import type { Dirent } from "node:fs";
 import path from "node:path";
 import { register_builtin_tools } from "../src/tools/builtin/index.js";
-import { docs_search_tool, reset_docs_search_cache } from "../src/tools/builtin/docs_search.js";
+import { docs_search_tool, reset_docs_search_cache, score_sections } from "../src/tools/builtin/docs_search.js";
 import { DOCS_UNAVAILABLE, docs_read_tool, reset_docs_cache, set_docs_root_resolver } from "../src/tools/builtin/docs_read.js";
 import { ToolRegistry } from "../src/tools/registry.js";
 import type { ToolContext, ToolResult } from "../src/tools/types.js";
@@ -273,5 +273,67 @@ describe("docs_search", () => {
     const result = await docs_search_tool.execute({ query: "gateway" }, context);
     expect(result.ok).toBe(false);
     expect(result.error).toBe(DOCS_UNAVAILABLE);
+  });
+
+  it("caps a repeated body term at five and adds the phrase bonus only for the full query", () => {
+    const repeated = Array.from({ length: 6 }, () => "zyxterm").join(" ");
+    const capped = score_sections("zyxterm extra", [
+      { rel_path: "note.md", heading: "# other", body: repeated },
+    ]);
+    const fewer = score_sections("zyxterm extra", [
+      { rel_path: "note.md", heading: "# other", body: Array.from({ length: 4 }, () => "zyxterm").join(" ") },
+    ]);
+    const split = score_sections("alpha beta", [
+      { rel_path: "n.md", heading: "# n", body: "alpha then beta" },
+    ]);
+    const phrase = score_sections("alpha beta", [
+      { rel_path: "n.md", heading: "# n", body: "see alpha beta here" },
+    ]);
+    expect(capped[0]?.score).toBe(5);
+    expect(fewer[0]?.score).toBe(4);
+    expect(split[0]?.score).toBe(2);
+    expect(phrase[0]?.score).toBe(12);
+  });
+
+  it("starts an excerpt forty characters before the hit and keeps original case", async () => {
+    const docs = path.join(tmp_root, "snippet-docs");
+    await mkdir(docs, { recursive: true });
+    const lead = "x".repeat(80);
+    const tail = "y".repeat(200);
+    await writeFile(path.join(docs, "index.md"), `# index\n\n${lead}NEEDLE${tail}\n`);
+    const result = await docs_search_tool.execute(
+      { query: "needle" },
+      { work_dir: empty_dir, env: { LICH_DOCS_DIR: docs } },
+    );
+    expect(result.ok).toBe(true);
+    const excerpt = result.output.split("\n").find((line) => line.includes("NEEDLE"))?.trim() ?? "";
+    expect(excerpt.startsWith("x".repeat(40))).toBe(true);
+    expect(excerpt.includes("NEEDLE")).toBe(true);
+    expect(excerpt.length).toBe(160);
+    expect(excerpt.endsWith("y".repeat(114))).toBe(true);
+  });
+
+  it("re-reads skills on every search and keeps the package index cached", async () => {
+    const docs = path.join(tmp_root, "cache-docs");
+    const work = path.join(tmp_root, "cache-work");
+    const skills = path.join(work, ".lich", "skills");
+    await mkdir(docs, { recursive: true });
+    await mkdir(skills, { recursive: true });
+    await writeFile(path.join(docs, "index.md"), "# index\n\nstable package sentence\n");
+    await writeFile(path.join(skills, "note.md"), "# skill\n\nALPHAONLYTOKEN\n");
+    const context: ToolContext = { work_dir: work, env: { LICH_DOCS_DIR: docs } };
+    const first = await docs_search_tool.execute({ query: "ALPHAONLYTOKEN" }, context);
+    expect_ok(first, "ALPHAONLYTOKEN");
+    await writeFile(path.join(skills, "note.md"), "# skill\n\nBETAONLYTOKEN\n");
+    await writeFile(path.join(docs, "index.md"), "# index\n\nFRESHPACKAGEWORD\n");
+    const fresh_skill = await docs_search_tool.execute({ query: "BETAONLYTOKEN" }, context);
+    const stale_skill = await docs_search_tool.execute({ query: "ALPHAONLYTOKEN" }, context);
+    const stale_docs = await docs_search_tool.execute({ query: "FRESHPACKAGEWORD" }, context);
+    expect_ok(fresh_skill, "BETAONLYTOKEN");
+    expect(stale_skill.output).toBe("no results for: ALPHAONLYTOKEN");
+    expect(stale_docs.output).toBe("no results for: FRESHPACKAGEWORD");
+    reset_docs_search_cache();
+    const reread = await docs_search_tool.execute({ query: "FRESHPACKAGEWORD" }, context);
+    expect_ok(reread, "FRESHPACKAGEWORD");
   });
 });
