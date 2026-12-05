@@ -207,6 +207,60 @@ describe("S-8 grep_files ReDoS caps", () => {
     expect(regex.output).toContain("lines.txt:4:");
     expect(regex.output).not.toContain("lines.txt:5:");
   });
+
+  it("rejects other nested quantifiers before reading a file", async () => {
+    const work = await make_temp_dir();
+    const executor = make_executor(work);
+    for (const pattern of ["(a*)*", "(a+)*", "(?:a+)+"]) {
+      const result = await executor.execute("grep_files", { pattern, path: "missing.txt" });
+      expect(result.ok).toBe(false);
+      expect(result.error).toBe(`unsafe_regex: nested quantifiers are not supported (${pattern})`);
+    }
+  });
+
+  it("still searches a single quantified group and an alternation", async () => {
+    const work = await make_temp_dir();
+    await writeFile(path.join(work, "ok.txt"), "aaa\nabab\n", "utf8");
+    const executor = make_executor(work);
+    const group = await executor.execute("grep_files", { pattern: "(a+)", path: "ok.txt" });
+    const alternation = await executor.execute("grep_files", { pattern: "(a|b)+", path: "ok.txt" });
+    expect(group.ok).toBe(true);
+    expect(group.output).toContain("ok.txt:1: aaa");
+    expect(alternation.ok).toBe(true);
+    expect(alternation.output).toContain("ok.txt:1: aaa");
+    expect(alternation.output).toContain("ok.txt:2: abab");
+  });
+
+  it("floors max_results at one and ignores a non-numeric cap", async () => {
+    const work = await make_temp_dir();
+    await writeFile(path.join(work, "many.txt"), "hit\nhit\nhit\n", "utf8");
+    const executor = make_executor(work);
+    const floored = await executor.execute("grep_files", { pattern: "hit", path: "many.txt", max_results: 0 });
+    const fractional = await executor.execute("grep_files", { pattern: "hit", path: "many.txt", max_results: 2.9 });
+    const text_cap = await executor.execute("grep_files", {
+      pattern: "hit",
+      path: "many.txt",
+      max_results: "2",
+    });
+    expect(floored.ok).toBe(true);
+    expect(floored.output).toBe("many.txt:1: hit\n(... 1 more matches suppressed)");
+    expect(fractional.output).toBe(
+      "many.txt:1: hit\nmany.txt:2: hit\n(... 1 more matches suppressed)",
+    );
+    expect(text_cap.output).toBe("many.txt:1: hit\nmany.txt:2: hit\nmany.txt:3: hit");
+  });
+
+  it("skips a single file whose name misses the glob", async () => {
+    const work = await make_temp_dir();
+    await writeFile(path.join(work, "note.md"), "hello\n", "utf8");
+    const executor = make_executor(work);
+    const missed = await executor.execute("grep_files", { pattern: "hello", path: "note.md", glob: "*.ts" });
+    const matched = await executor.execute("grep_files", { pattern: "hello", path: "note.md", glob: "*.md" });
+    expect(missed.ok).toBe(true);
+    expect(missed.output).toBe("");
+    expect(matched.ok).toBe(true);
+    expect(matched.output).toContain("note.md:1: hello");
+  });
 });
 
 describe("S-9 HTTP stream clamp", () => {
