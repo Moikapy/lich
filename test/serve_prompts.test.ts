@@ -753,6 +753,57 @@ describe("serve prompt rpc", () => {
     expect(JSON.stringify(history_after)).not.toContain("clear-me");
   });
 
+  it("includes the previous turn when a second submit was already queued", async () => {
+    const work_dir = await make_temp_dir("serve-prompt-queued-history");
+    const session_dir = path.join(work_dir, "sessions");
+    let release_first!: () => void;
+    const first_gate = new Promise<void>((resolve) => {
+      release_first = resolve;
+    });
+    let mark_started!: () => void;
+    const started = new Promise<void>((resolve) => {
+      mark_started = resolve;
+    });
+    const seen: string[][] = [];
+    const usage = { prompt_tokens: 0, completion_tokens: 0, total_tokens: 0 };
+    const agent = {
+      run: async (options: { input: string; history?: readonly Message[] }): Promise<AgentRunResult> => {
+        const prior = [...(options.history ?? [])];
+        seen.push(prior.map((message) => message.content));
+        if (options.input === "first") {
+          mark_started();
+          await first_gate;
+        }
+        const final: Message = { role: "assistant", content: `reply-${options.input}` };
+        const messages: Message[] = [...prior, { role: "user", content: options.input }, final];
+        return {
+          outcome: { messages, final, result: undefined, turns_used: 1, stopped_reason: "final" },
+          messages,
+          usage_total: usage,
+          session_path: undefined,
+        };
+      },
+    } as unknown as Agent;
+    const sessions = create_serve_session_store(session_dir);
+    const prompts = create_serve_prompt_service(agent, sessions);
+    const created = await sessions.create({ source: "test" });
+
+    const first_promise = prompts.submit({ session_id: created.session_id, text: "first" }, () => undefined);
+    await started;
+    const second_promise = prompts.submit({ session_id: created.session_id, text: "second" }, () => undefined);
+    release_first();
+    await first_promise;
+    await second_promise;
+
+    expect(seen[1]).toEqual(["first", "reply-first"]);
+    expect(sessions.get(created.session_id)?.history.map((message) => message.content)).toEqual([
+      "first",
+      "reply-first",
+      "second",
+      "reply-second",
+    ]);
+  });
+
   it("keeps an in-flight session when newer creates overflow the bag cap", async () => {
     const work_dir = await make_temp_dir("serve-prompt-evict-race");
     const session_dir = path.join(work_dir, "sessions");

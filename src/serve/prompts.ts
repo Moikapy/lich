@@ -108,10 +108,17 @@ export function create_serve_prompt_service(
           };
         }
 
+        // The previous turn replaces `bag.history` only after it finishes.
+        // This submit may have been accepted while that turn was still
+        // running (another connection, or a reconnect). Read history after
+        // the queue wait so this turn sees those messages and does not
+        // write the pre-turn snapshot back over them.
+        const bag_live = sessions.get(params.session_id);
+        const history = bag_live === bag_before ? bag_live.history : bag_before.history;
         try {
           const result = await agent.run({
             input: params.text,
-            history: bag_before.history,
+            history,
             signal: controller.signal,
             session: bag_before.handle,
             label: bag_before.source,
