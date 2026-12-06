@@ -3,7 +3,7 @@ import { mkdir, mkdtemp, readdir, rmdir, unlink, writeFile } from "node:fs/promi
 import type { Dirent } from "node:fs";
 import path from "node:path";
 import { register_builtin_tools } from "../src/tools/builtin/index.js";
-import { docs_search_tool, reset_docs_search_cache } from "../src/tools/builtin/docs_search.js";
+import { docs_search_tool, reset_docs_search_cache, score_sections } from "../src/tools/builtin/docs_search.js";
 import { DOCS_UNAVAILABLE, docs_read_tool, reset_docs_cache, set_docs_root_resolver } from "../src/tools/builtin/docs_read.js";
 import { ToolRegistry } from "../src/tools/registry.js";
 import type { ToolContext, ToolResult } from "../src/tools/types.js";
@@ -273,5 +273,61 @@ describe("docs_search", () => {
     const result = await docs_search_tool.execute({ query: "gateway" }, context);
     expect(result.ok).toBe(false);
     expect(result.error).toBe(DOCS_UNAVAILABLE);
+  });
+
+  it("scores a filename and a heading separately, and advances a repeated term by its length", () => {
+    const scored = score_sections("aa zz", [
+      { rel_path: "aa-notes.md", heading: "# other", body: "plain" },
+      { rel_path: "other.md", heading: "## aa", body: "" },
+      { rel_path: "aa-both.md", heading: "## aa", body: "plain" },
+      { rel_path: "run.md", heading: "# run", body: "aaaa" },
+    ]);
+    expect(scored.map((section) => [section.rel_path, section.score])).toEqual([
+      ["aa-both.md", 5],
+      ["other.md", 3],
+      ["aa-notes.md", 2],
+      ["run.md", 2],
+    ]);
+  });
+
+  it("floors max_results at 1 and caps it at 20", async () => {
+    const root = path.join(tmp_root, "cap-docs");
+    await mkdir(root, { recursive: true });
+    await writeFile(path.join(root, "index.md"), "# index\n");
+    for (let index = 0; index < 21; index += 1) {
+      const name = `cap-${String(index).padStart(2, "0")}.md`;
+      await writeFile(path.join(root, name), "zqxcapterm\n");
+    }
+    const context: ToolContext = { work_dir: empty_dir, env: { LICH_DOCS_DIR: root } };
+    const capped = await docs_search_tool.execute({ query: "zqxcapterm", max_results: 100 }, context);
+    expect(capped.ok).toBe(true);
+    expect(capped.output).toContain("20. cap-19.md");
+    expect(capped.output).not.toContain("cap-20.md");
+    expect(capped.output).not.toContain("21. ");
+    const floored = await docs_search_tool.execute({ query: "zqxcapterm", max_results: 0 }, context);
+    expect(floored.output).toContain("1. cap-00.md");
+    expect(floored.output).not.toContain("2. ");
+    const truncated = await docs_search_tool.execute({ query: "zqxcapterm", max_results: 2.9 }, context);
+    expect(truncated.output).toContain("2. cap-01.md");
+    expect(truncated.output).not.toContain("3. ");
+    const fallback = await docs_search_tool.execute({ query: "zqxcapterm", max_results: "9" }, context);
+    expect(fallback.output).toContain("5. cap-04.md");
+    expect(fallback.output).not.toContain("6. ");
+  });
+
+  it("collapses excerpt whitespace and keeps a heading whose body is empty", async () => {
+    const root = path.join(tmp_root, "excerpt-docs");
+    await mkdir(root, { recursive: true });
+    await writeFile(path.join(root, "index.md"), "# index\n");
+    await writeFile(path.join(root, "note.md"), "## zqxhead\n\n");
+    await writeFile(path.join(root, "gap.md"), "# gap\n\nzqxgap\n\n  tail\n");
+    const context: ToolContext = { work_dir: empty_dir, env: { LICH_DOCS_DIR: root } };
+    const heading = await docs_search_tool.execute({ query: "zqxhead" }, context);
+    expect(heading.ok).toBe(true);
+    expect(heading.output).toContain("note.md — ## zqxhead (score 3)");
+    const gap = await docs_search_tool.execute({ query: "zqxgap" }, context);
+    expect(gap.ok).toBe(true);
+    expect(gap.output).toContain("zqxgap tail");
+    expect(gap.output).not.toContain("zqxgap\n");
   });
 });

@@ -289,6 +289,27 @@ describe("S-4 terminal env scrub", () => {
     expect(scrubbed.LICH_TELEGRAM_BOT_TOKEN).toBeUndefined();
     expect(scrubbed.LICH_TWITCH_OAUTH_TOKEN).toBeUndefined();
   });
+
+  it("drops case-folded secret names, keeps an empty value, and omits undefined", () => {
+    const scrubbed = scrub_spawn_env(
+      {
+        PATH: "/usr/bin",
+        EMPTY: "",
+        OPTIONAL: undefined,
+        db_password: "pw-secret",
+        Github_Token: "gh-secret",
+      },
+      { VISIBLE_COUNT: "3" },
+    );
+    expect(scrubbed.PATH).toBe("/usr/bin");
+    expect(scrubbed.EMPTY).toBe("");
+    expect(scrubbed.VISIBLE_COUNT).toBe("3");
+    expect("OPTIONAL" in scrubbed).toBe(false);
+    expect(scrubbed.db_password).toBeUndefined();
+    expect(scrubbed.Github_Token).toBeUndefined();
+    expect(Object.values(scrubbed)).not.toContain("pw-secret");
+    expect(Object.values(scrubbed)).not.toContain("gh-secret");
+  });
 });
 
 describe("S-5 run_tests filter gate", () => {
