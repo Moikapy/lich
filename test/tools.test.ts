@@ -433,6 +433,17 @@ describe("terminal", () => {
     expect(result.error).toBe("timeout");
     expect(Date.now() - started < 5000).toBe(true);
   });
+
+  it("clamps a zero timeout_ms to a positive kill instead of the 60s default", async () => {
+    const started = Date.now();
+    const result = await terminal_tool.execute(
+      { command: "sleep 5", timeout_ms: 0 },
+      { work_dir: tmp_root, env: {} },
+    );
+    expect(result.ok).toBe(false);
+    expect(result.error).toBe("timeout");
+    expect(Date.now() - started < 3000).toBe(true);
+  });
 });
 
 
