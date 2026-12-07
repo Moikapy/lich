@@ -115,6 +115,43 @@ describe("S-2 SSRF helpers", () => {
     }
   });
 
+  it("blocks link-local and ULA mask edges, including mixed-case literals, before DNS", async () => {
+    const saved = process.env["LICH_ALLOW_PRIVATE_URLS"];
+    delete process.env["LICH_ALLOW_PRIVATE_URLS"];
+    const lookup = vi.spyOn(dns, "lookup");
+    try {
+      const blocked = [
+        "FE80::1",
+        "febf::1",
+        "fdff::1",
+        "::FFFF:127.0.0.1",
+        "::ffff:7f00:1",
+        "10.255.255.255",
+        "192.168.255.255",
+        "169.254.0.1",
+        "240.0.0.1",
+        "127.255.255.255",
+      ];
+      const allowed = ["fe7f::1", "fbff::1", "11.0.0.1", "192.167.0.1", "192.169.0.1", "169.253.1.1", "169.255.1.1"];
+      for (const address of blocked) {
+        expect(is_blocked_ip(address), address).toBe(true);
+      }
+      for (const address of allowed) {
+        expect(is_blocked_ip(address), address).toBe(false);
+      }
+      lookup.mockImplementation(async () => {
+        throw new Error("dns should not run");
+      });
+      await expect(resolve_public_ip("FE80::1")).rejects.toThrow(/blocked_url/);
+      await expect(resolve_public_ip("::FFFF:10.1.2.3")).rejects.toThrow(/blocked_url/);
+      await expect(resolve_public_ip("192.168.255.255")).rejects.toThrow(/blocked_url/);
+      expect(lookup).not.toHaveBeenCalled();
+    } finally {
+      lookup.mockRestore();
+      restore_private_url_env(saved);
+    }
+  });
+
   it("rejects mapped loopback and CGNAT literals before DNS", async () => {
     if (private_urls_allowed() === true) {
       return;

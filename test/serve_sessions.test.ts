@@ -307,6 +307,60 @@ describe("serve session rpc", () => {
     expect(sessions.get(after.session_id)?.source).toBe("after");
   });
 
+  it("holds a bag until every in-flight pin is released, then lets the next create evict it", async () => {
+    const session_dir = path.join(await make_temp_dir("serve-pin-count"), "sessions");
+    const sessions = create_serve_session_store(session_dir, 1);
+    const held = await sessions.create({ source: "held" });
+    sessions.pin(held.session_id);
+    sessions.pin(held.session_id);
+    const extra = await sessions.create({ source: "extra" });
+    expect(sessions.get(held.session_id)?.source).toBe("held");
+    expect(sessions.get(extra.session_id)?.source).toBe("extra");
+
+    sessions.unpin(held.session_id);
+    expect(sessions.get(held.session_id)?.source).toBe("held");
+    expect(sessions.get(extra.session_id)).toBeUndefined();
+
+    const during = await sessions.create({ source: "during" });
+    expect(sessions.get(held.session_id)?.source).toBe("held");
+    expect(sessions.get(during.session_id)?.source).toBe("during");
+
+    sessions.unpin(held.session_id);
+    expect(sessions.get(held.session_id)?.source).toBe("held");
+    expect(sessions.get(during.session_id)).toBeUndefined();
+
+    const next = await sessions.create({ source: "next" });
+    expect(sessions.get(held.session_id)).toBeUndefined();
+    expect(sessions.get(next.session_id)?.source).toBe("next");
+  });
+
+  it("does not evict when the bag cap is 0", async () => {
+    const session_dir = path.join(await make_temp_dir("serve-uncapped"), "sessions");
+    const sessions = create_serve_session_store(session_dir, 0);
+    const created = [];
+    for (const source of ["a", "b", "c"]) {
+      created.push(await sessions.create({ source }));
+    }
+    expect(created.map((entry) => sessions.get(entry.session_id)?.source)).toEqual(["a", "b", "c"]);
+  });
+
+  it("clears history on the same bag and bumps epoch for an in-flight turn", async () => {
+    const session_dir = path.join(await make_temp_dir("serve-clear-epoch"), "sessions");
+    const sessions = create_serve_session_store(session_dir, 2);
+    const created = await sessions.create({ source: "live" });
+    const bag = sessions.get(created.session_id);
+    expect(bag).toBeDefined();
+    bag?.history.push({ role: "user", content: "in flight" });
+    expect(bag?.epoch).toBe(0);
+    sessions.clear({ session_id: created.session_id });
+    expect(sessions.get(created.session_id)).toBe(bag);
+    expect(bag?.history).toEqual([]);
+    expect(bag?.epoch).toBe(1);
+    sessions.clear({ session_id: created.session_id });
+    expect(bag?.epoch).toBe(2);
+    expect(sessions.get(created.session_id)).toBe(bag);
+  });
+
   it("keeps the bag whose turn just finished when every other bag is still pinned", async () => {
     const session_dir = path.join(await make_temp_dir("serve-pin-spare"), "sessions");
     const sessions = create_serve_session_store(session_dir, 2);
