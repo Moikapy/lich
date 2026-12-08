@@ -55,20 +55,104 @@ function is_blocked_ipv4(address: string): boolean {
   return a >= 224;
 }
 
-/** Classify an IPv6 literal as blocked (loopback/link-local/ULA/v4-mapped). */
+/** Eight hextets, or undefined when `address` is not an IPv6 literal. */
+function ipv6_hextets(address: string): number[] | undefined {
+  let text = address.toLowerCase().split("%")[0] ?? "";
+  const colon = text.lastIndexOf(":");
+  const v4_tail = text.slice(colon + 1);
+  if (v4_tail.includes(".") === true) {
+    const octets = v4_tail.split(".").map((part) => Number(part));
+    if (octets.length !== 4 || octets.some((n) => Number.isInteger(n) === false || n < 0 || n > 255)) {
+      return undefined;
+    }
+    const hi = ((octets[0]! << 8) | octets[1]!).toString(16);
+    const lo = ((octets[2]! << 8) | octets[3]!).toString(16);
+    text = `${text.slice(0, colon + 1)}${hi}:${lo}`;
+  }
+  const halves = text.split("::");
+  if (halves.length > 2) {
+    return undefined;
+  }
+  const left = parse_hextets(halves[0] ?? "");
+  if (halves.length === 1) {
+    return left !== undefined && left.length === 8 ? left : undefined;
+  }
+  const right = parse_hextets(halves[1] ?? "");
+  if (left === undefined || right === undefined) {
+    return undefined;
+  }
+  const missing = 8 - left.length - right.length;
+  if (missing < 1) {
+    return undefined;
+  }
+  return [...left, ...Array<number>(missing).fill(0), ...right];
+}
+
+function parse_hextets(side: string): number[] | undefined {
+  if (side.length === 0) {
+    return [];
+  }
+  const parts: number[] = [];
+  for (const piece of side.split(":")) {
+    if (piece.length === 0 || piece.length > 4 || /^[0-9a-f]+$/.test(piece) === false) {
+      return undefined;
+    }
+    parts.push(Number.parseInt(piece, 16));
+  }
+  return parts;
+}
+
+function hextets_zero(parts: readonly number[], start: number, end: number): boolean {
+  for (let index = start; index < end; index += 1) {
+    if (parts[index] !== 0) {
+      return false;
+    }
+  }
+  return true;
+}
+
+function hextet_ipv4(hi: number, lo: number): string {
+  return `${(hi >> 8) & 0xff}.${hi & 0xff}.${(lo >> 8) & 0xff}.${lo & 0xff}`;
+}
+
+/**
+ * IPv4 carried inside a mapped, compatible, NAT64 (`64:ff9b::/96`), or 6to4
+ * address. Undefined when the address is a plain IPv6 unicast.
+ */
+function embedded_ipv4(parts: readonly number[]): string | undefined {
+  const tail = hextet_ipv4(parts[6] ?? 0, parts[7] ?? 0);
+  if (hextets_zero(parts, 0, 5) === true && parts[5] === 0xffff) {
+    return tail;
+  }
+  if (hextets_zero(parts, 0, 6) === true) {
+    return tail;
+  }
+  if (parts[0] === 0x64 && parts[1] === 0xff9b && hextets_zero(parts, 2, 6) === true) {
+    return tail;
+  }
+  if (parts[0] === 0x2002) {
+    return hextet_ipv4(parts[1] ?? 0, parts[2] ?? 0);
+  }
+  return undefined;
+}
+
+/** Classify an IPv6 literal as blocked (loopback/link-local/ULA/embedded private IPv4). */
 function is_blocked_ipv6(address: string): boolean {
-  const normalized = address.toLowerCase();
-  if (normalized === "::" || normalized === "::1") {
+  const parts = ipv6_hextets(address);
+  if (parts === undefined) {
     return true;
   }
-  if (normalized.startsWith("::ffff:")) {
-    const mapped = normalized.slice("::ffff:".length);
-    return net.isIPv4(mapped) === true ? is_blocked_ipv4(mapped) : true;
-  }
-  const head = Number.parseInt(normalized.split(":")[0] ?? "", 16);
-  if (Number.isFinite(head) === false) {
+  if (hextets_zero(parts, 0, 8) === true) {
     return true;
   }
+  if (parts[7] === 1 && hextets_zero(parts, 0, 7) === true) {
+    return true;
+  }
+  const embedded = embedded_ipv4(parts);
+  if (embedded !== undefined) {
+    return is_blocked_ipv4(embedded);
+  }
+  const head = parts[0] ?? 0;
   if ((head & 0xffc0) === 0xfe80) {
     return true;
   }

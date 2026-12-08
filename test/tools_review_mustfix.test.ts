@@ -99,8 +99,18 @@ describe("S-2 SSRF helpers", () => {
       "::",
       "::1",
       "::ffff:127.0.0.1",
+      "::ffff:7f00:1",
       "::ffff:10.1.2.3",
       "::ffff:169.254.169.254",
+      "0:0:0:0:0:ffff:7f00:1",
+      "0:0:0:0:0:ffff:a9fe:a9fe",
+      "0:0:0:0:0:0:7f00:1",
+      "64:ff9b::7f00:1",
+      "64:ff9b::a9fe:a9fe",
+      "64:ff9b::a00:1",
+      "64:ff9b::6440:1",
+      "2002:7f00:1::",
+      "2002:a9fe:a9fe::",
       "fe80::1",
       "fc00::1",
       "fd12:3456::1",
@@ -109,7 +119,18 @@ describe("S-2 SSRF helpers", () => {
     for (const address of blocked) {
       expect(is_blocked_ip(address), address).toBe(true);
     }
-    const public_addrs = ["172.15.255.255", "172.32.0.1", "100.63.0.1", "100.128.0.1", "223.0.0.1", "::ffff:8.8.8.8", "2001:4860:4860::8888"];
+    const public_addrs = [
+      "172.15.255.255",
+      "172.32.0.1",
+      "100.63.0.1",
+      "100.128.0.1",
+      "223.0.0.1",
+      "::ffff:8.8.8.8",
+      "::ffff:808:808",
+      "64:ff9b::808:808",
+      "2002:808:808::",
+      "2001:4860:4860::8888",
+    ];
     for (const address of public_addrs) {
       expect(is_blocked_ip(address), address).toBe(false);
     }
@@ -120,6 +141,9 @@ describe("S-2 SSRF helpers", () => {
       return;
     }
     await expect(resolve_public_ip("::ffff:127.0.0.1")).rejects.toThrow(/blocked_url/);
+    await expect(resolve_public_ip("64:ff9b::a9fe:a9fe")).rejects.toThrow(/blocked_url/);
+    await expect(resolve_public_ip("[64:ff9b::169.254.169.254]")).rejects.toThrow(/blocked_url/);
+    await expect(resolve_public_ip("2002:7f00:1::")).rejects.toThrow(/blocked_url/);
     await expect(resolve_public_ip("100.64.0.1")).rejects.toThrow(/blocked_url/);
     await expect(resolve_public_ip("172.16.0.1")).rejects.toThrow(/blocked_url/);
     await expect(resolve_public_ip("8.8.8.8")).resolves.toBe("8.8.8.8");
@@ -173,6 +197,16 @@ describe("S-2 SSRF helpers", () => {
     } finally {
       restore_private_url_env(saved);
     }
+  });
+
+  it("safe_fetch rejects a NAT64 embedding of link-local before connect", async () => {
+    if (private_urls_allowed() === true) {
+      return;
+    }
+    set_url_guard_fetch(async () => {
+      throw new Error("fetch should not run");
+    });
+    await expect(safe_fetch("http://[64:ff9b::169.254.169.254]/latest/meta-data/")).rejects.toThrow(/blocked_url/);
   });
 
   it("safe_fetch keeps https hostname for the fetch seam (no IP rewrite)", async () => {
