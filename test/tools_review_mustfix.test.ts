@@ -85,6 +85,9 @@ describe("S-2 SSRF helpers", () => {
     expect(is_blocked_ip("10.0.0.1")).toBe(true);
     expect(is_blocked_ip("169.254.169.254")).toBe(true);
     expect(is_blocked_ip("8.8.8.8")).toBe(false);
+    for (const address of ["1.2.3.256", "1.2.3", "8.8.8.8.8", ""]) {
+      expect(is_blocked_ip(address), address).toBe(true);
+    }
   });
 
   it("blocks CGNAT, shared-space, multicast, and IPv4-mapped loopback", () => {

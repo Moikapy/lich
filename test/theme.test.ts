@@ -94,6 +94,7 @@ describe("fill_template", () => {
     );
     expect(fill_template(LICH_THEME.notices.compressed, { chars: 512 })).toContain("summary 512 chars");
     expect(fill_template("keep {turns}", {})).toBe("keep {turns}");
+    expect(fill_template("{n}/{n}", { n: 2 })).toBe("2/2");
   });
 
   it("keeps the greppable budget keyword and exposes the flavor suffix", () => {

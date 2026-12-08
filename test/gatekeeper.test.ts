@@ -117,6 +117,50 @@ describe("gatekeeper plugin", () => {
     expect(verdict).toEqual({});
   });
 
+  it("fails closed when gate flags are missing or not booleans", async () => {
+    const plugin = gatekeeper_plugin(true);
+    const missing = await plugin.hooks?.before_tool_call?.(
+      before_info("git_commit", {}),
+      { work_dir: tmp_root },
+    );
+    expect(missing).toEqual({ block: true, reason: "tests_not_ok" });
+
+    const string_tests = await plugin.hooks?.before_tool_call?.(
+      before_info("git_commit", {}),
+      ctx_for(new Map<string, unknown>([["tests_ok", "true"], ["dirty", false], ["commits", 0]])),
+    );
+    expect(string_tests).toEqual({ block: true, reason: "tests_not_ok" });
+
+    const string_dirty = await plugin.hooks?.before_tool_call?.(
+      before_info("git_commit", {}),
+      ctx_for(new Map<string, unknown>([["tests_ok", true], ["dirty", "false"], ["commits", 0]])),
+    );
+    expect(string_dirty).toEqual({ block: true, reason: "worktree_dirty" });
+
+    const later_commit = await plugin.hooks?.before_tool_call?.(
+      before_info("git_commit", {}),
+      ctx_for(new Map<string, unknown>([["tests_ok", true], ["dirty", false], ["commits", 2]])),
+    );
+    expect(later_commit).toEqual({ block: true, reason: "commit_budget_exhausted" });
+  });
+
+  it("does not mark a filtered suite clean or spend the budget on a failed commit", async () => {
+    const plugin = gatekeeper_plugin(true);
+    const state = new Map<string, unknown>();
+    await plugin.hooks?.on_run_start?.({ input_chars: 1 }, ctx_for(state));
+    await plugin.hooks?.after_tool_call?.(after_info("run_tests", true, { filter: " " }), ctx_for(state));
+    expect(state.get("tests_ok")).toBe(false);
+    expect(state.get("dirty")).toBe(true);
+
+    await plugin.hooks?.after_tool_call?.(after_info("run_tests", true, { filter: "" }), ctx_for(state));
+    expect(state.get("tests_ok")).toBe(true);
+    expect(state.get("dirty")).toBe(false);
+
+    await plugin.hooks?.after_tool_call?.(after_info("git_commit", false), ctx_for(state));
+    expect(state.get("commits")).toBe(0);
+    expect(state.get("dirty")).toBe(false);
+  });
+
   it("blocks terminal git commit/push and plumbing, but not innocent commands", async () => {
     const plugin = gatekeeper_plugin(true);
     const state = new Map<string, unknown>();
