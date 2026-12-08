@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- HTTP tools reject IPv6 addresses that embed a private IPv4: NAT64
+  (`64:ff9b::/96`), 6to4 (`2002::/16`), and IPv4-mapped or IPv4-compatible
+  forms written without a leading `::ffff:`. `http://[64:ff9b::169.254.169.254]/`
+  no longer passes the SSRF guard.
 - Serve: the package ships `schemas/serve-protocol.schema.json`, a JSON Schema
   of the wire protocol generated from `src/serve/protocol.ts`, for non-TS
   clients (#144).
