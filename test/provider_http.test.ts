@@ -131,6 +131,18 @@ describe("provider http helpers", () => {
     expect(fractional.retry_after_ms).toBe(1600);
   });
 
+  it("maps 401 and 413 and 5xx, and leaves other client errors as bad_request", async () => {
+    expect((await to_http_error(http_response(401, "nope"), "openai")).kind).toBe("auth");
+    expect((await to_http_error(http_response(404, "missing"), "openai")).kind).toBe("bad_request");
+    expect((await to_http_error(http_response(413, "huge"), "openai")).kind).toBe("overflow");
+    expect((await to_http_error(http_response(500, "down"), "openai")).kind).toBe("rate_limit");
+    expect((await to_http_error(http_response(502, "bad gateway"), "openai")).kind).toBe("rate_limit");
+
+    const immediate = await to_http_error(http_response(429, "now", { "retry-after": "0" }), "openai");
+    expect(immediate.kind).toBe("rate_limit");
+    expect(immediate.retry_after_ms).toBe(0);
+  });
+
   it("uses the caller overflow pattern and truncates long error bodies", async () => {
     const body = "response too long for this model";
     const shared = await to_http_error(http_response(400, body), "ollama");

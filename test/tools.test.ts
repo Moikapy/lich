@@ -7,6 +7,7 @@ import {
   clamp_output,
   optional_boolean_arg,
   optional_number_arg,
+  optional_string_arg,
   require_string_arg,
   resolve_safe_path,
   with_timeout,
@@ -138,6 +139,15 @@ describe("guard", () => {
     expect(optional_number_arg({ n: "x" }, "n", 1)).toBe(1);
     expect(optional_boolean_arg({ b: true }, "b", false)).toBe(true);
     expect(optional_boolean_arg({}, "b", false)).toBe(false);
+  });
+
+  it("keeps an explicit false and falls back for empty or non-string optionals", () => {
+    expect(optional_boolean_arg({ replace_all: false }, "replace_all", true)).toBe(false);
+    expect(optional_boolean_arg({ replace_all: "yes" }, "replace_all", false)).toBe(false);
+    expect(optional_string_arg({ path: "docs" }, "path", ".")).toBe("docs");
+    expect(optional_string_arg({ path: "" }, "path", ".")).toBe(".");
+    expect(optional_string_arg({ path: 1 }, "path", ".")).toBe(".");
+    expect(optional_string_arg({}, "path", ".")).toBe(".");
   });
 
   it("clamp_output truncates via truncate_text", () => {
@@ -622,5 +632,16 @@ describe("grep_files", () => {
     const bad = await executor.execute("grep_files", { pattern: "[unclosed", path: "grep2" });
     expect(bad.ok).toBe(false);
     expect(bad.error?.includes("invalid_regex")).toBe(true);
+  });
+
+  it("treats a dot in a literal pattern as that character", async () => {
+    await write_temp(tmp_root, "grep-dot/note.txt", "axb\na.b\n");
+    const registry = new ToolRegistry();
+    register_builtin_tools(registry);
+    const executor = make_executor(registry);
+    const result = await executor.execute("grep_files", { pattern: "a.b", path: "grep-dot/note.txt" });
+    expect(result.ok).toBe(true);
+    expect(result.output).toContain("note.txt:2: a.b");
+    expect(result.output).not.toContain("axb");
   });
 });
