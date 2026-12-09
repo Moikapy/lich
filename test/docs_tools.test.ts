@@ -200,6 +200,35 @@ describe("docs_read", () => {
     expect(beyond.output).toBe("# lich doc: guide/gateway.md\n");
   });
 
+  it("floors a non-positive window and truncates a fractional one before slicing", async () => {
+    const context = fixture_context();
+    const first_line = await docs_read_tool.execute({ path: "guide/gateway.md", offset: 0, limit: 0 }, context);
+    expect(first_line.output).toBe("# lich doc: guide/gateway.md\n# Gateway guide");
+    const negative = await docs_read_tool.execute({ path: "guide/gateway.md", offset: -4, limit: -2 }, context);
+    expect(negative.output).toBe(first_line.output);
+    // 2.9 truncates to the blank second line. A raw fraction starts past it and pulls in the next sentence.
+    const fractional = await docs_read_tool.execute({ path: "guide/gateway.md", offset: 2.9, limit: 1.9 }, context);
+    expect(fractional.output).toBe("# lich doc: guide/gateway.md\n");
+    expect(fractional.output).not.toContain("webhook adapter");
+  });
+
+  it("lists at most eight sorted docs when a path is missing", async () => {
+    const root = path.join(tmp_root, "cap-docs");
+    await mkdir(root, { recursive: true });
+    await writeFile(path.join(root, "index.md"), "# index\n");
+    await writeFile(path.join(root, "notes.txt"), "not a doc\n");
+    await writeFile(path.join(root, "SKIP.MD"), "# skipped\n");
+    for (let index = 0; index <= 7; index += 1) {
+      await writeFile(path.join(root, `m${index}.md`), `# m${index}\n`);
+    }
+    const context: ToolContext = { work_dir: empty_dir, env: { LICH_DOCS_DIR: root } };
+    const missing = await docs_read_tool.execute({ path: "missing.md" }, context);
+    expect(missing.ok).toBe(false);
+    expect(missing.error).toBe(
+      "not_found: missing.md (available: index.md, m0.md, m1.md, m2.md, m3.md, m4.md, m5.md, m6.md)",
+    );
+  });
+
   it("reports not_found with available paths listed", async () => {
     const missing = await docs_read_tool.execute({ path: "guide/absent.md" }, fixture_context());
     expect(missing.ok).toBe(false);
