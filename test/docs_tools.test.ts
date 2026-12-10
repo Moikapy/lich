@@ -3,7 +3,7 @@ import { mkdir, mkdtemp, readdir, rmdir, unlink, writeFile } from "node:fs/promi
 import type { Dirent } from "node:fs";
 import path from "node:path";
 import { register_builtin_tools } from "../src/tools/builtin/index.js";
-import { docs_search_tool, reset_docs_search_cache } from "../src/tools/builtin/docs_search.js";
+import { docs_search_tool, reset_docs_search_cache, score_sections } from "../src/tools/builtin/docs_search.js";
 import { DOCS_UNAVAILABLE, docs_read_tool, reset_docs_cache, set_docs_root_resolver } from "../src/tools/builtin/docs_read.js";
 import { ToolRegistry } from "../src/tools/registry.js";
 import type { ToolContext, ToolResult } from "../src/tools/types.js";
@@ -273,5 +273,44 @@ describe("docs_search", () => {
     const result = await docs_search_tool.execute({ query: "gateway" }, context);
     expect(result.ok).toBe(false);
     expect(result.error).toBe(DOCS_UNAVAILABLE);
+  });
+
+  it("requires the raw query for the phrase bonus and scores a directory name", () => {
+    const stopped = score_sections("how webhook", [
+      { rel_path: "a.md", heading: "# a", body: "webhook only" },
+      { rel_path: "b.md", heading: "# b", body: "see how webhook here" },
+      { rel_path: "e.md", heading: "## how", body: "webhook" },
+    ]);
+    expect(stopped.map((section) => [section.rel_path, section.score])).toEqual([
+      ["b.md", 11],
+      ["a.md", 1],
+      ["e.md", 1],
+    ]);
+    const hyphen = score_sections("web-hook", [
+      { rel_path: "c.md", heading: "# c", body: "web hook" },
+      { rel_path: "d.md", heading: "# d", body: "web-hook" },
+    ]);
+    expect(hyphen.map((section) => [section.rel_path, section.score])).toEqual([
+      ["d.md", 12],
+      ["c.md", 2],
+    ]);
+    const directory = score_sections("guide", [
+      { rel_path: "guide/notes.md", heading: "# notes", body: "plain" },
+      { rel_path: "other/notes.md", heading: "# notes", body: "plain" },
+    ]);
+    expect(directory).toEqual([
+      { rel_path: "guide/notes.md", heading: "# notes", body: "plain", score: 2 },
+    ]);
+  });
+
+  it("does not invent a file-head section when the doc starts with a heading", async () => {
+    const root = path.join(tmp_root, "headless-docs");
+    await mkdir(root, { recursive: true });
+    await writeFile(path.join(root, "index.md"), "# Index\n\nnothing\n");
+    await writeFile(path.join(root, "headless.md"), "## Only heading\n\nuniquequork lives here\n");
+    const context: ToolContext = { work_dir: empty_dir, env: { LICH_DOCS_DIR: root } };
+    const result = await docs_search_tool.execute({ query: "headless" }, context);
+    expect(result.ok).toBe(true);
+    expect(result.output).toBe("1. headless.md — ## Only heading (score 2)\n   uniquequork lives here");
   });
 });
