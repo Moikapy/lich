@@ -116,6 +116,14 @@ describe("serve rpc framing", () => {
       { jsonrpc: "2.0", id: 5, method: "session.clear", params: { session_id: 1 } },
       { jsonrpc: "2.0", id: 6, method: "session.resume", params: { id: "abc", source: "" } },
       { jsonrpc: "2.0", id: 7, method: "session.resume", params: { id: "" } },
+      { jsonrpc: "2.0", id: 12, method: "health", params: [] },
+      { jsonrpc: "2.0", id: 13, method: "health", params: "" },
+      { jsonrpc: "2.0", id: 14, method: "health", params: 0 },
+      { jsonrpc: "2.0", id: 15, method: "session.list", params: [] },
+      { jsonrpc: "2.0", id: 16, method: "session.create", params: { source: "" } },
+      { jsonrpc: "2.0", id: 17, method: "session.create", params: { source: 1 } },
+      { jsonrpc: "2.0", id: 18, method: "session.create", params: { source: "ossuary", label: 1 } },
+      { jsonrpc: "2.0", id: 19, method: "session.resume", params: { id: "abc", source: 1 } },
     ];
     for (const frame of cases) {
       const result = await dispatch(JSON.stringify(frame));
@@ -143,6 +151,29 @@ describe("serve rpc framing", () => {
       jsonrpc: "2.0",
       id: 3,
       result: expect.objectContaining({ status: "ok", version: "9.9.9" }),
+    });
+
+    const fractional = await dispatch(JSON.stringify({ jsonrpc: "2.0", id: 1.5, method: "health" }));
+    expect(fractional.calls).toEqual([]);
+    expect(fractional.body).toMatchObject({ id: 1.5, result: { status: "ok", version: "9.9.9" } });
+  });
+
+  it("treats null session.list params as empty and still lists", async () => {
+    const calls: string[] = [];
+    const { store } = untouched_store();
+    store.list = async () => {
+      calls.push("list");
+      return { sessions: [] };
+    };
+    const text = await handle_serve_rpc_message(
+      JSON.stringify({ jsonrpc: "2.0", id: 11, method: "session.list", params: null }),
+      { version: "9.9.9", sessions: store },
+    );
+    expect(calls).toEqual(["list"]);
+    expect(JSON.parse(text ?? "")).toEqual({
+      jsonrpc: "2.0",
+      id: 11,
+      result: { sessions: [] },
     });
   });
 

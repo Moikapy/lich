@@ -395,6 +395,58 @@ describe("http_request", () => {
     expect(bad.ok).toBe(false);
     expect(bad.error?.startsWith("invalid_method")).toBe(true);
   });
+
+  it("keeps the method allowlist, drops an empty method to GET, and stringifies header values", async () => {
+    const fetch_mock = vi.fn(async () =>
+      new Response(null, { status: 200, headers: { "content-length": "4", "retry-after": "3" } }),
+    );
+    stub_fetch(fetch_mock);
+    for (const method of ["OPTIONS", "PUT", "PATCH", "DELETE"]) {
+      fetch_mock.mockClear();
+      const result = await executor.execute("http_request", {
+        url: "https://api.example.com/v1/items",
+        method,
+        body: "payload",
+      });
+      expect(result.ok).toBe(true);
+      const call = fetch_mock.mock.calls[0] as unknown as [string, RequestInit] | undefined;
+      expect(call?.[1]?.method).toBe(method);
+      expect(call?.[1]?.body).toBe("payload");
+    }
+
+    fetch_mock.mockClear();
+    const empty_method = await executor.execute("http_request", {
+      url: "https://api.example.com/v1/items",
+      method: "",
+      body: "nope",
+    });
+    expect(empty_method.ok).toBe(true);
+    const empty_call = fetch_mock.mock.calls[0] as unknown as [string, RequestInit] | undefined;
+    expect(empty_call?.[1]?.method).toBe("GET");
+    expect(empty_call?.[1]?.body).toBeUndefined();
+
+    fetch_mock.mockClear();
+    const headers_result = await executor.execute("http_request", {
+      url: "https://api.example.com/v1/items",
+      method: "POST",
+      headers: { "x-count": 0, "x-flag": false, "x-skip": undefined },
+    });
+    expect(headers_result.ok).toBe(true);
+    expect(headers_result.output).toContain("# content-type unknown");
+    expect(headers_result.output).toContain("# header content-length: 4");
+    expect(headers_result.output).toContain("# header retry-after: 3");
+    const header_call = fetch_mock.mock.calls[0] as unknown as [string, RequestInit] | undefined;
+    expect(header_call?.[1]?.headers).toEqual({ "x-count": "0", "x-flag": "false" });
+
+    fetch_mock.mockClear();
+    const spaced = await executor.execute("http_request", {
+      url: "https://api.example.com/v1/items",
+      method: " GET",
+    });
+    expect(spaced.ok).toBe(false);
+    expect(spaced.error).toBe("invalid_method:  GET");
+    expect(fetch_mock).not.toHaveBeenCalled();
+  });
 });
 
 describe("process_list", () => {

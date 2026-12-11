@@ -45,6 +45,21 @@ describe("open_session", () => {
 
       const capped = await open_session(dir, "a".repeat(80));
       expect(capped.id.endsWith(`-${"a".repeat(40)}`)).toBe(true);
+
+      const words = await open_session(dir, "Hello World!");
+      expect(words.id.endsWith("-hello-world")).toBe(true);
+      expect(words.id.includes(" ")).toBe(false);
+      const padded = await open_session(dir, "---Foo---");
+      expect(padded.id.endsWith("-foo")).toBe(true);
+      const underscored = await open_session(dir, "A_B");
+      expect(underscored.id.endsWith("-a-b")).toBe(true);
+      const blank = await open_session(dir, "");
+      expect(blank.id).toMatch(/-\d+$/);
+      for (const handle of [words, padded, underscored, blank]) {
+        expect(path.dirname(handle.path)).toBe(dir);
+        expect(handle.id.includes("..")).toBe(false);
+        expect(handle.id.includes("/")).toBe(false);
+      }
     } finally {
       await rm(dir, { recursive: true, force: true });
     }
