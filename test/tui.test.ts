@@ -478,6 +478,12 @@ describe("notice blocks", () => {
       "glm-5.3-flash:cloud",
     );
     expect(unknown_command_block("wat").role).toBe("error");
+    const exact = error_notice_block("B".repeat(300)).lines[0];
+    expect(exact).toBe(`\u00b7 error: ${"B".repeat(300)}`);
+    const clipped = error_notice_block(`${"A".repeat(300)}SECRET_TAIL`).lines[0] ?? "";
+    expect(clipped.startsWith(`\u00b7 error: ${"A".repeat(300)}`)).toBe(true);
+    expect(clipped).toContain("[... truncated, 11 chars omitted ...]");
+    expect(clipped.includes("SECRET_TAIL")).toBe(false);
   });
 
   it("labels the first models.chat provider when roles are set", () => {
@@ -489,6 +495,12 @@ describe("notice blocks", () => {
       models: { chat: ["b"] },
     };
     expect(model_label_block(config).lines[0]).toContain("model: chosen");
+    expect(
+      model_label_block({
+        providers: [{ name: "a", model: "first", kind: "openai_compat" }],
+        models: { chat: ["missing"] },
+      }).lines[0],
+    ).toBe("\u00b7 model: unknown \u00b7 provider: unknown");
   });
 
   it("formats a live tool call as one row with its main arg, duration and first output line", () => {
@@ -508,9 +520,15 @@ describe("notice blocks", () => {
     expect(format_duration(240)).toBe("0.2s");
     expect(format_duration(59_940)).toBe("59.9s");
     expect(format_duration(65_000)).toBe("1m 5s");
+    expect(format_duration(0)).toBe("0.0s");
+    expect(format_duration(60_000)).toBe("1m 0s");
     expect(tool_args_summary({ path: "src/a.ts", content: "..." })).toBe("src/a.ts");
     expect(tool_args_summary({ url: "https://x.test", method: "GET" })).toBe("https://x.test");
     expect(tool_args_summary({})).toBe("");
+    expect(tool_args_summary({ path: "", command: "npm test" })).toBe("npm test");
+    expect(tool_args_summary({ path: "src/\napp.ts" })).toBe("src/ app.ts");
+    expect(tool_args_summary({ path: 12, query: "find" })).toBe("find");
+    expect(tool_args_summary({ path: "n".repeat(90) })).toBe(`${"n".repeat(79)}\u2026`);
   });
 
   it("parses tool message content back into ok/output", () => {
@@ -530,6 +548,16 @@ describe("notice blocks", () => {
     );
     expect(block.lines[0]).toBe("· phylacteries (2):");
     expect(block.lines[1]).toBe("  new.jsonl (20 bytes)");
+    expect(session_list_block([], LICH_THEME).lines).toEqual(["\u00b7 no session files yet"]);
+    const capped = session_list_block(
+      [
+        { name: "old.jsonl", size_bytes: 10, mtime_ms: 1 },
+        { name: "new.jsonl", size_bytes: 2000, mtime_ms: 2 },
+      ],
+      LICH_THEME,
+      1,
+    );
+    expect(capped.lines).toEqual(["\u00b7 phylacteries (1):", "  new.jsonl (2,000 bytes)"]);
     expect(help_block().lines.length).toBeGreaterThan(1);
     expect(help_block().lines[0]).toContain("/resume");
   });
