@@ -4,8 +4,9 @@
 import path from "node:path";
 import type { Message } from "../providers/types.js";
 import { resolve_session_path } from "../session/resolve.js";
-import { read_session_messages } from "../session/store.js";
+import { open_session, read_session_messages, type SessionHandle } from "../session/store.js";
 import { is_enoent } from "../util/fs.js";
+import { logger } from "../util/log.js";
 import type { ThemeSpec } from "../util/lore.js";
 import { error_notice_block, resume_session_view, type HistoryBlock } from "./state.js";
 
@@ -26,6 +27,20 @@ export async function read_transcript_or_not_found(file_path: string): Promise<M
       throw new Error("session not found (transcript deleted)");
     }
     throw error;
+  }
+}
+
+/**
+ * New transcript for an in-TUI `/resume`. The launch file is seeded on the
+ * first turn, so a later resume must not keep that handle: the next seed
+ * would append only the new user line and drop the loaded history.
+ */
+export async function open_tui_resume_fork(session_dir: string): Promise<SessionHandle> {
+  try {
+    return await open_session(session_dir, "resume");
+  } catch (error) {
+    logger.warn("tui resume fork failed", error);
+    throw new Error("could not open a transcript for the resumed session");
   }
 }
 
