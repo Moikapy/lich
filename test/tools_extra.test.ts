@@ -1,7 +1,8 @@
+import { spawn } from "node:child_process";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import dns from "node:dns/promises";
+import { existsSync, readFileSync, type Dirent } from "node:fs";
 import { mkdir, mkdtemp, readdir, rmdir, unlink, writeFile } from "node:fs/promises";
-import type { Dirent } from "node:fs";
 import path from "node:path";
 import { register_builtin_tools } from "../src/tools/builtin/index.js";
 import { TMP_BASE } from "./helpers/tmp_base.js";
@@ -16,6 +17,28 @@ let executor: ToolExecutor;
 function fake_response(body: string, init: { status?: number; headers?: Record<string, string> } = {}): Response {
   const status = init.status ?? 200;
   return new Response(body, { status, headers: init.headers ?? {} });
+}
+
+/** String bodies default to text/plain; drop that so a missing type stays unknown. */
+function response_without_type(body: string, headers: Record<string, string> = {}): Response {
+  const response = new Response(body, { headers });
+  response.headers.delete("content-type");
+  return response;
+}
+
+/** /proc cmdline is empty until exec finishes (#118). Poll only until `needle` appears. */
+async function cmdline_containing(pid: number, needle: string): Promise<string> {
+  const cmdline_path = `/proc/${pid}/cmdline`;
+  for (let attempt = 0; attempt < 40; attempt += 1) {
+    if (existsSync(cmdline_path)) {
+      const text = readFileSync(cmdline_path).toString("utf8");
+      if (text.includes(needle)) {
+        return text;
+      }
+    }
+    await new Promise((resolve) => setTimeout(resolve, 15));
+  }
+  return "";
 }
 
 const real_fetch: typeof fetch = globalThis.fetch;
@@ -136,6 +159,36 @@ describe("fetch_url", () => {
     expect(result.output.startsWith("# 200 text/html; charset=utf-8 (")).toBe(true);
     expect(result.output.includes("[html content]")).toBe(true);
     expect(result.output.includes("hello world")).toBe(true);
+  });
+
+  it("uses bytes read when content-type is absent and content-length is not a number", async () => {
+    stub_fetch(
+      vi.fn(async () => response_without_type("abcd", { "content-length": "nope" })),
+    );
+    const result = await executor.execute("fetch_url", { url: "https://example.com/plain" });
+    expect(result.ok).toBe(true);
+    expect(result.output.startsWith("# 200 unknown (4 bytes)\n")).toBe(true);
+    expect(result.output).toContain("abcd");
+    expect(result.output.includes("[html content]")).toBe(false);
+  });
+
+  it("marks TEXT/HTML as html and rejects image/svg+xml before the body", async () => {
+    stub_fetch(
+      vi.fn(async () => fake_response("<p>Hi</p>", { headers: { "content-type": "TEXT/HTML" } })),
+    );
+    const html = await executor.execute("fetch_url", { url: "https://example.com/page" });
+    expect(html.ok).toBe(true);
+    expect(html.output.includes("# 200 TEXT/HTML (")).toBe(true);
+    expect(html.output.includes("[html content]")).toBe(true);
+    expect(html.output.includes("<p>Hi</p>")).toBe(true);
+
+    stub_fetch(
+      vi.fn(async () => fake_response("<svg></svg>", { headers: { "content-type": "image/svg+xml" } })),
+    );
+    const svg = await executor.execute("fetch_url", { url: "https://example.com/pic.svg" });
+    expect(svg.ok).toBe(false);
+    expect(svg.output).toBe("");
+    expect(svg.error).toBe("unsupported_content_type: image/svg+xml");
   });
 
   it("maps non-2xx to http_<status> error", async () => {
@@ -417,6 +470,37 @@ describe("process_list", () => {
     const filtered = await executor.execute("process_list", { filter: "no_such_filter_xyz" });
     expect(filtered.ok).toBe(true);
     expect(filtered.output).toBe("no matching processes");
+  });
+
+  it("keeps a long command line to 200 chars so a tail secret is not listed", async () => {
+    const marker = `zqvis${Date.now().toString(36)}`;
+    const secret = `ARGV_TAIL_${marker}`;
+    const script = "setInterval(()=>{},1e9)";
+    const arg = `${marker}${"x".repeat(200)}${secret}`;
+    const joined = [process.execPath, "-e", script, arg].join(" ");
+    expect(joined.indexOf(marker)).toBeGreaterThanOrEqual(0);
+    expect(joined.indexOf(marker)).toBeLessThan(200);
+    expect(joined.indexOf(secret)).toBeGreaterThanOrEqual(200);
+
+    const child = spawn(process.execPath, ["-e", script, arg], { stdio: "ignore" });
+    try {
+      const pid = child.pid;
+      expect(typeof pid).toBe("number");
+      const raw = await cmdline_containing(pid ?? -1, secret);
+      expect(raw.includes(secret)).toBe(true);
+
+      const visible = await executor.execute("process_list", { filter: marker, max_results: 50 });
+      expect(visible.ok).toBe(true);
+      expect(visible.output.includes(`${pid}\t`)).toBe(true);
+      expect(visible.output.includes(marker)).toBe(true);
+      expect(visible.output.includes(secret)).toBe(false);
+
+      const hidden = await executor.execute("process_list", { filter: secret });
+      expect(hidden.ok).toBe(true);
+      expect(hidden.output).toBe("no matching processes");
+    } finally {
+      child.kill("SIGKILL");
+    }
   });
 });
 
