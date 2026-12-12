@@ -30,8 +30,9 @@ import {
   type HistoryBlock,
   type UiState,
 } from "../src/tui/state.js";
-import { load_resume_view, read_transcript_or_not_found } from "../src/tui/load_resume.js";
-import type { AgentRunResult } from "../src/agent/agent.js";
+import { load_resume_view, open_tui_resume_fork, read_transcript_or_not_found } from "../src/tui/load_resume.js";
+import { create_agent, type AgentRunResult } from "../src/agent/agent.js";
+import { open_session, read_session_messages } from "../src/session/store.js";
 import { LICH_THEME } from "../src/util/lore.js";
 import type { LoopOutcome } from "../src/agent/loop.js";
 import type { Message, Usage } from "../src/providers/types.js";
@@ -411,6 +412,74 @@ describe("load_resume_view", () => {
     expect(result.block.role).toBe("error");
     expect(result.block.lines[0]).toContain("session not found");
     expect(result.block.lines[0]).toContain("keep-1");
+  });
+
+  it("forks the next turn onto a new transcript after the launch file is seeded", async () => {
+    const dir = await make_session_dir();
+    await write_transcript(dir, "other-1", [
+      { role: "user", content: "resumed-user" },
+      { role: "assistant", content: "resumed-reply" },
+    ]);
+    const agent = create_agent({
+      providers: [
+        {
+          kind: "openai_compat",
+          name: "mock",
+          model: "mock-model",
+          base_url: "http://mock.local/v1",
+          fetch_fn: () =>
+            Promise.resolve(
+              new Response(
+                JSON.stringify({
+                  model: "mock-model",
+                  choices: [{ message: { role: "assistant", content: "reply" }, finish_reason: "stop" }],
+                  usage: { prompt_tokens: 1, completion_tokens: 1, total_tokens: 2 },
+                }),
+                { status: 200 },
+              ),
+            ),
+        },
+      ],
+      work_dir: dir,
+      session_dir: dir,
+      system_prompt: "sys",
+      log_level: "error",
+    });
+    try {
+      const launch = await open_session(dir, "tui");
+      await agent.run({ input: "launch-turn", session: launch, label: "tui" });
+      const loaded = await load_resume_view(dir, "other-1", LICH_THEME);
+      expect(loaded.ok).toBe(true);
+      if (loaded.ok === false) {
+        return;
+      }
+      const fork = await open_tui_resume_fork(dir);
+      expect(fork.path).not.toBe(launch.path);
+      await agent.run({
+        input: "after-resume",
+        history: loaded.messages,
+        session: fork,
+        label: "resume",
+      });
+      const launch_text = (await read_session_messages(launch.path)).map((message) => message.content).join("\n");
+      const fork_text = (await read_session_messages(fork.path)).map((message) => message.content).join("\n");
+      expect(launch_text).toContain("launch-turn");
+      expect(launch_text).not.toContain("after-resume");
+      expect(launch_text).not.toContain("resumed-user");
+      expect(fork_text).toContain("resumed-user");
+      expect(fork_text).toContain("after-resume");
+    } finally {
+      agent.close();
+    }
+  });
+
+  it("hides the directory when a resume fork cannot be opened", async () => {
+    const dir = await make_session_dir();
+    const blocker = path.join(dir, "not-a-directory");
+    await writeFile(blocker, "x", "utf8");
+    await expect(open_tui_resume_fork(blocker)).rejects.toThrow(
+      "could not open a transcript for the resumed session",
+    );
   });
 
   it("maps a vanished transcript (read-path ENOENT) to session not found, not a raw path", async () => {

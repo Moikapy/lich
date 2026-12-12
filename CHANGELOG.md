@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- TUI `/resume`, after the launch transcript has already been written, opens a
+  new transcript for the loaded history. The next turn is stored there instead
+  of being appended onto the launch file without that history.
 - Serve: the package ships `schemas/serve-protocol.schema.json`, a JSON Schema
   of the wire protocol generated from `src/serve/protocol.ts`, for non-TS
   clients (#144).
