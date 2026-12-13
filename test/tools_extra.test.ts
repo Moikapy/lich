@@ -145,6 +145,21 @@ describe("fetch_url", () => {
     expect(result.error).toBe("http_404");
   });
 
+  it("drops non-2xx bodies so error pages stay out of the result", async () => {
+    stub_fetch(vi.fn(async () => fake_response("SECRET_BODY", { status: 404, headers: { "content-type": "text/plain" } })));
+    const missing = await executor.execute("fetch_url", { url: "https://example.com/missing-secret" });
+    expect(missing.ok).toBe(false);
+    expect(missing.error).toBe("http_404");
+    expect(missing.output).toBe("");
+    expect(missing.error).not.toContain("SECRET_BODY");
+    stub_fetch(vi.fn(async () => fake_response("SECRET_BODY", { status: 500, headers: { "content-type": "text/html" } })));
+    const failed = await executor.execute("fetch_url", { url: "https://example.com/boom" });
+    expect(failed.ok).toBe(false);
+    expect(failed.error).toBe("http_500");
+    expect(failed.output).toBe("");
+    expect(failed.error).not.toContain("SECRET_BODY");
+  });
+
   it("rejects image and octet-stream content types", async () => {
     stub_fetch(
       vi.fn(async () => fake_response("bytes", { headers: { "content-type": "image/png" } })),
@@ -278,6 +293,19 @@ describe("web_search", () => {
     expect(result.output.includes("   https://nodejs.org/en")).toBe(true);
     expect(result.output.includes("2. nodejs/node 'repo'")).toBe(true);
     expect(result.output.includes("duckduckgo.com/l/")).toBe(false);
+  });
+
+  it("decodes quote entities after ampersands so a double-encoded quote becomes a quote", async () => {
+    const html = [
+      '<a class="result__a" href="https://example.com/q">Say &quot;hi&quot; &#39;there&#39; &gt; &amp;quot;</a>',
+    ].join("");
+    stub_fetch(vi.fn(async () => fake_response(html)));
+    const result = await executor.execute("web_search", { query: "quotes" });
+    expect(result.ok).toBe(true);
+    expect(result.output).toContain('1. Say "hi" \'there\' > "');
+    expect(result.output).toContain("   https://example.com/q");
+    expect(result.output).not.toContain("&quot;");
+    expect(result.output).not.toContain("&#39;");
   });
 
   it("reports no results for empty html", async () => {

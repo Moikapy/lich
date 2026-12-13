@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { MAX_ERROR_BODY_CHARS } from "../src/providers/http.js";
 import { create_ollama_provider, OllamaProvider } from "../src/providers/ollama.js";
 import { chat_with_failover, ProviderRouter } from "../src/providers/router.js";
 import { ProviderError } from "../src/providers/types.js";
@@ -362,6 +363,30 @@ describe("ollama provider", () => {
     const provider_error = failure as ProviderError;
     expect(provider_error.kind).toBe("rate_limit");
     expect(provider_error.status).toBe(500);
+  });
+
+  it("keeps the reply when a 200 body has an empty error field", async () => {
+    const { fetch_fn } = mock_fetch(() => ({
+      status: 200,
+      body: ok_body({ error: "", message: { role: "assistant", content: "kept-reply" } }),
+    }));
+    const provider = new OllamaProvider(ollama_config({ fetch_fn }));
+    const result = await provider.chat([{ role: "user", content: "go" }], []);
+    expect(result.message.content).toBe("kept-reply");
+    expect(result.finish_reason).toBe("stop");
+  });
+
+  it("truncates a long 200 error and omits the tail", async () => {
+    const tail = "SECRET_TAIL";
+    const error_text = `${"e".repeat(MAX_ERROR_BODY_CHARS)}${tail}`;
+    const { fetch_fn } = mock_fetch(() => ({ status: 200, body: { error: error_text } }));
+    const provider = new OllamaProvider(ollama_config({ fetch_fn }));
+    const failure = await provider.chat([{ role: "user", content: "go" }], []).catch((error: unknown) => error);
+    expect(failure).toBeInstanceOf(ProviderError);
+    const message = (failure as ProviderError).message;
+    expect(message).toContain(`ollama reported an error in a 200 response: ${"e".repeat(MAX_ERROR_BODY_CHARS)}`);
+    expect(message).toContain(`[... truncated, ${tail.length} chars omitted ...]`);
+    expect(message).not.toContain(tail);
   });
 
   it("maps an error field in a 200 response to bad_request", async () => {
