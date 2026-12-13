@@ -169,4 +169,18 @@ describe("mcp metadata bounds (M-9)", () => {
       expect((error as Error).message.length).toBeLessThanOrEqual(4000);
     }
   });
+
+  it("keeps an mcp error at 4000 chars and drops the tail past it", () => {
+    const cap = "e".repeat(4000);
+    const tail = "SECRET_TAIL";
+    expect(() => content_text({ isError: true, content: [{ type: "text", text: cap }] })).toThrow(cap);
+    try {
+      content_text({ isError: true, content: [{ type: "text", text: `${cap}${tail}` }] });
+      expect.unreachable();
+    } catch (error) {
+      expect(error).toBeInstanceOf(Error);
+      expect((error as Error).message).toBe(cap);
+      expect((error as Error).message).not.toContain(tail);
+    }
+  });
 });

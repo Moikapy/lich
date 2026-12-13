@@ -1163,6 +1163,8 @@ describe("gateway format", () => {
     expect(parsed.usage.total_tokens).toBe(7);
     const null_usage = JSON.parse(format_agent_reply("hi", undefined, "webhook")) as { usage: unknown };
     expect(null_usage.usage).toBeNull();
+    const zero_usage = JSON.parse(format_agent_reply("hi", usage_zero, "webhook")) as { reply: string; usage: Usage };
+    expect(zero_usage).toEqual({ reply: "hi", usage: usage_zero });
   });
 
   it("appends a compact token footer for telegram when usage exists", () => {

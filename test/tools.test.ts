@@ -341,6 +341,32 @@ describe("read/write/edit", () => {
     expect(result.output).toBe("edited edit/two.txt (replaced 2 occurrence(s))");
     expect(await read_temp(tmp_root, "edit/two.txt")).toBe("z-y-z");
   });
+
+  it("deletes a unique match when new_string is empty and ignores a string replace_all", async () => {
+    const registry = new ToolRegistry();
+    register_builtin_tools(registry);
+    const executor = make_executor(registry);
+    await executor.execute("write_file", { path: "edit/blank.txt", content: "keep TARGET tail" });
+    const deleted = await executor.execute("edit_file", {
+      path: "edit/blank.txt",
+      old_string: "TARGET",
+      new_string: "",
+    });
+    expect(deleted.ok).toBe(true);
+    expect(deleted.output).toBe("edited edit/blank.txt (replaced 1 occurrence(s))");
+    expect(await read_temp(tmp_root, "edit/blank.txt")).toBe("keep  tail");
+
+    await executor.execute("write_file", { path: "edit/stringy.txt", content: "x-x" });
+    const stringy = await executor.execute("edit_file", {
+      path: "edit/stringy.txt",
+      old_string: "x",
+      new_string: "z",
+      replace_all: "true",
+    });
+    expect(stringy.ok).toBe(false);
+    expect(stringy.error).toBe("old_string_not_unique (2 occurrences)");
+    expect(await read_temp(tmp_root, "edit/stringy.txt")).toBe("x-x");
+  });
 });
 
 describe("list_dir", () => {
@@ -622,5 +648,21 @@ describe("grep_files", () => {
     const bad = await executor.execute("grep_files", { pattern: "[unclosed", path: "grep2" });
     expect(bad.ok).toBe(false);
     expect(bad.error?.includes("invalid_regex")).toBe(true);
+  });
+
+  it("treats a suffix glob as case-sensitive", async () => {
+    await write_temp(tmp_root, "grep_case/note.ts", "case_marker\n");
+    await write_temp(tmp_root, "grep_case/Note.TS", "case_marker\n");
+    const registry = new ToolRegistry();
+    register_builtin_tools(registry);
+    const executor = make_executor(registry);
+    const lower = await executor.execute("grep_files", { pattern: "case_marker", path: "grep_case", glob: "*.ts" });
+    expect(lower.ok).toBe(true);
+    expect(lower.output).toContain("note.ts:1: case_marker");
+    expect(lower.output).not.toContain("Note.TS");
+    const upper = await executor.execute("grep_files", { pattern: "case_marker", path: "grep_case", glob: "*.TS" });
+    expect(upper.ok).toBe(true);
+    expect(upper.output).toContain("Note.TS:1: case_marker");
+    expect(upper.output).not.toContain("note.ts");
   });
 });
