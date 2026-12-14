@@ -295,6 +295,30 @@ describe("read/write/edit", () => {
     expect(offset.output).toBe("beta");
   });
 
+  it("writes an empty file and refuses a non-string body", async () => {
+    const registry = new ToolRegistry();
+    register_builtin_tools(registry);
+    const executor = make_executor(registry);
+    const cleared = await executor.execute("write_file", { path: "rw/empty.txt", content: "" });
+    expect(cleared).toEqual({ ok: true, output: "wrote 0 chars to rw/empty.txt" });
+    expect(await read_temp(tmp_root, "rw/empty.txt")).toBe("");
+
+    const rejected = await executor.execute("write_file", { path: "rw/not-written.txt", content: 0 });
+    expect(rejected).toEqual({ ok: false, output: "", error: "missing_arg: content" });
+    await expect(read_temp(tmp_root, "rw/not-written.txt")).rejects.toThrow();
+  });
+
+  it("returns no lines when the read window is empty or past the end", async () => {
+    const registry = new ToolRegistry();
+    register_builtin_tools(registry);
+    const executor = make_executor(registry);
+    await executor.execute("write_file", { path: "rw/window.txt", content: "one\ntwo\n" });
+    const zero_limit = await executor.execute("read_file", { path: "rw/window.txt", limit: 0 });
+    const past_end = await executor.execute("read_file", { path: "rw/window.txt", offset: 9, limit: 1 });
+    expect(zero_limit).toEqual({ ok: true, output: "" });
+    expect(past_end).toEqual({ ok: true, output: "" });
+  });
+
   it("read_file reports not_found", async () => {
     const registry = new ToolRegistry();
     register_builtin_tools(registry);
