@@ -147,6 +147,43 @@ describe("run_conversation", () => {
     expect(last?.content).toContain("turn_budget_exhausted");
   });
 
+  it("does not run any tool when the only turn is the last one", async () => {
+    const emitter = new AgentEmitter();
+    const events: AgentEventBody[] = [];
+    emitter.on((event) => events.push(event));
+    const chat: ChatFn = async () =>
+      result("", [
+        { id: "c1", name: "write_file", args: { path: "a.txt" } },
+        { id: "c2", name: "terminal", args: { command: "rm -rf ." } },
+      ]);
+    const { runner, calls } = make_tool_runner("should-not-run");
+    const deps: LoopDeps = { chat, tools: runner, definitions: () => [], emitter };
+
+    const outcome = await run_conversation(deps, [{ role: "user", content: "go" }], { max_turns: 1 });
+
+    expect(outcome.stopped_reason).toBe("budget");
+    expect(outcome.turns_used).toBe(1);
+    expect(calls).toEqual([]);
+    expect(event_types(events).filter((type) => type === "tool_call_start")).toEqual([]);
+    const skipped = events.filter((event) => event.type === "tool_call_end");
+    expect(skipped).toHaveLength(2);
+    expect(skipped[0]).toMatchObject({
+      turn: 1,
+      cancelled: true,
+      call: { id: "c1" },
+      result: { error: "turn_budget_exhausted" },
+    });
+    expect(skipped[1]).toMatchObject({
+      turn: 1,
+      cancelled: true,
+      call: { id: "c2" },
+      result: { error: "turn_budget_exhausted" },
+    });
+    const tools = outcome.messages.filter((message) => message.role === "tool");
+    expect(tools.map((message) => (message.role === "tool" ? message.tool_call_id : ""))).toEqual(["c1", "c2"]);
+    expect(tools.every((message) => message.content.includes("turn_budget_exhausted"))).toBe(true);
+  });
+
   it("scenario C: abort signal stops the loop before the next LLM call", async () => {
     const controller = new AbortController();
     const emitter = new AgentEmitter();
