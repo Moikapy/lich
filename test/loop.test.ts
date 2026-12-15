@@ -506,6 +506,37 @@ describe("run_conversation", () => {
     expect(seen[1]).toHaveLength(2);
   });
 
+  it("replaces a mid-history system prompt in place and omits one when unset", async () => {
+    const seen: Array<Array<{ role: string; content: string }>> = [];
+    const chat: ChatFn = async (messages) => {
+      seen.push(messages.map((message) => ({ role: message.role, content: message.content })));
+      return result("done");
+    };
+    const deps: LoopDeps = { chat, tools: make_tool_runner("ok").runner, definitions: () => [] };
+    const history: Message[] = [
+      { role: "user", content: "earlier" },
+      { role: "system", content: "old rules" },
+      { role: "user", content: "hi" },
+    ];
+
+    await run_conversation(deps, history, { max_turns: 1, system_prompt: "new rules" });
+    await run_conversation(deps, history, { max_turns: 1, system_prompt: "old rules" });
+    await run_conversation(deps, [{ role: "user", content: "hi" }], { max_turns: 1 });
+
+    expect(seen[0]).toEqual([
+      { role: "user", content: "earlier" },
+      { role: "system", content: "new rules" },
+      { role: "user", content: "hi" },
+    ]);
+    expect(seen[1]).toEqual([
+      { role: "user", content: "earlier" },
+      { role: "system", content: "old rules" },
+      { role: "user", content: "hi" },
+    ]);
+    expect(seen[2]).toEqual([{ role: "user", content: "hi" }]);
+    expect(history[1]).toEqual({ role: "system", content: "old rules" });
+  });
+
   it("wraps failing tool results in is_error tool messages", async () => {
     const runner: ToolRunner = {
       execute: async () => ({ ok: false, output: "partial", error: "boom" }),
