@@ -58,6 +58,57 @@ describe("plan_pane_layout", () => {
     const [main] = plan_pane_layout([pane("lich.chat", "main", true)]);
     expect(main?.closable).toBe(true);
   });
+
+  it("docks left to the left and leaves side panes closable", () => {
+    const planned = plan_pane_layout([
+      pane("lich.chat", "main"),
+      pane("lich.sessions", "left"),
+    ]);
+    expect(planned[1]?.closable).toBe(true);
+    expect(planned[1]?.position).toEqual({
+      referencePanel: "lich.chat",
+      direction: "left",
+    });
+  });
+
+  it("keeps an explicit unclosable side pane closed when it is the only pane", () => {
+    const [side] = plan_pane_layout([pane("lich.status", "right", false)]);
+    expect(side?.closable).toBe(false);
+    expect(side?.position).toBeUndefined();
+  });
+
+  it("returns no panels when nothing is registered", () => {
+    expect(plan_pane_layout([])).toEqual([]);
+  });
+
+  it("anchors on the first pane when none is main", () => {
+    const planned = plan_pane_layout([
+      pane("lich.status", "right"),
+      pane("lich.sessions", "left"),
+    ]);
+    expect(planned.map((item) => item.id)).toEqual(["lich.status", "lich.sessions"]);
+    expect(planned[0]?.position).toBeUndefined();
+    expect(planned[1]?.position).toEqual({
+      referencePanel: "lich.status",
+      direction: "left",
+    });
+  });
+
+  it("does not dock a second main pane relative to the first", () => {
+    const planned = plan_pane_layout([
+      pane("lich.chat", "main"),
+      pane("lich.preview", "main"),
+      pane("lich.status", "bottom"),
+    ]);
+    expect(planned.map((item) => item.id)).toEqual(["lich.chat", "lich.preview", "lich.status"]);
+    expect(planned[0]?.position).toBeUndefined();
+    expect(planned[1]?.position).toBeUndefined();
+    expect(planned[1]?.closable).toBe(false);
+    expect(planned[2]?.position).toEqual({
+      referencePanel: "lich.chat",
+      direction: "below",
+    });
+  });
 });
 
 describe("build_dock_components", () => {

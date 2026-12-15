@@ -159,6 +159,34 @@ describe("mcp metadata bounds (M-9)", () => {
     await expect(queue.read()).resolves.toBeUndefined();
   });
 
+  it("keeps lines buffered before close, including an empty line", async () => {
+    const queue = create_line_queue();
+    queue.push("a");
+    queue.push("");
+    queue.push("b");
+    queue.close();
+    await expect(queue.read()).resolves.toBe("a");
+    await expect(queue.read()).resolves.toBe("");
+    await expect(queue.read()).resolves.toBe("b");
+    await expect(queue.read()).resolves.toBeUndefined();
+  });
+
+  it("delivers one pushed line to only the oldest waiter", async () => {
+    const queue = create_line_queue();
+    const first = queue.read();
+    const second = queue.read();
+    queue.push("only");
+    await expect(first).resolves.toBe("only");
+    let second_settled = false;
+    void second.then(() => {
+      second_settled = true;
+    });
+    await Promise.resolve();
+    expect(second_settled).toBe(false);
+    queue.close();
+    await expect(second).resolves.toBeUndefined();
+  });
+
   it("clamps tool error text from content_text", () => {
     const huge = "e".repeat(8000);
     expect(() => content_text({ isError: true, content: [{ type: "text", text: huge }] })).toThrow();
