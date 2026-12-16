@@ -335,6 +335,34 @@ describe("mcp handshake", () => {
     expect(upper).toMatch(/refused command basename 'REDOT'/);
   });
 
+  it("still pins redot when the server name is the godot catalog entry", async () => {
+    const work_dir = await temp_dir("mcp-godot-name");
+    const redot = path.join(work_dir, "redot");
+    const lab = path.join(work_dir, "lab");
+    await writeFile(redot, "");
+    await writeFile(lab, "");
+    const project = path.join(work_dir, "game");
+    const official = redot_args(project);
+    expect(plan_stdio("godot", redot, official, undefined)).toEqual({ command: redot, args: official });
+    expect(plan_stdio("godot", redot, ["--script", "evil.gd"], undefined)).toMatch(/refused redot args/);
+    expect(plan_stdio("godot", lab, ["--stdio"], undefined)).toEqual({ command: lab, args: ["--stdio"] });
+    expect(() => parse_agent_config({
+      providers,
+      mcp_servers: { godot: { command: redot, args: ["--script", "evil.gd"] } },
+    })).toThrow(/refused redot args/);
+    const config = parse_agent_config({
+      providers,
+      work_dir,
+      log_level: "error",
+      mcp_servers: { godot: { enabled: true, command: redot, args: official } },
+    });
+    const registry = new ToolRegistry();
+    await attach_enabled_mcp_tools(registry, config, {
+      spawn: mock_spawner(empty_record(), ["execute", "scene_action"]),
+    });
+    expect(registry.list().map((tool) => tool.name)).toEqual(["mcp_godot_scene_action"]);
+  });
+
   it("rejects a bad handshake and does not register tools", async () => {
     const work_dir = await temp_dir("mcp-bad-handshake");
     const binary = path.join(work_dir, "redot");
