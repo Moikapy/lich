@@ -4,6 +4,7 @@ import type { ChatFn } from "../src/context/compressor.js";
 import {
   history_after_abort,
   history_after_run_error,
+  note_partial_messages,
   partial_messages_of,
   reply_after_abort,
   run_conversation,
@@ -665,5 +666,46 @@ describe("run_conversation", () => {
     expect(JSON.stringify(error_event)).toBe(
       '{"type":"error","error":{"kind":"auth","message":"bad key"}}',
     );
+  });
+});
+
+describe("partial history on a thrown chat", () => {
+  it("keeps a copied assistant and ignores a later push on the caller's array", () => {
+    const messages: Message[] = [{ role: "assistant", content: "kept" }];
+    const error = new Error("later");
+    note_partial_messages(error, messages);
+    messages.push({ role: "user", content: "extra" });
+    expect(partial_messages_of(error)).toEqual([{ role: "assistant", content: "kept" }]);
+    expect(history_after_run_error(error)).toEqual([{ role: "assistant", content: "kept" }]);
+  });
+
+  it("reads lich_partial_messages when the loop symbol was not attached", () => {
+    const error = new Error("copied");
+    Object.defineProperty(error, "lich_partial_messages", {
+      value: [{ role: "assistant", content: "from-key" }],
+    });
+    expect(partial_messages_of(error)).toEqual([{ role: "assistant", content: "from-key" }]);
+    expect(history_after_run_error(error)).toEqual([{ role: "assistant", content: "from-key" }]);
+  });
+
+  it("drops a user-only partial and non-object or non-array errors", () => {
+    const early = new Error("early");
+    note_partial_messages(early, [
+      { role: "system", content: "rules" },
+      { role: "user", content: "go" },
+    ]);
+    expect(partial_messages_of(early)).toHaveLength(2);
+    expect(history_after_run_error(early)).toBeUndefined();
+
+    expect(note_partial_messages("provider exploded", [{ role: "user", content: "go" }])).toBe("provider exploded");
+    expect(partial_messages_of("provider exploded")).toBeUndefined();
+    expect(history_after_run_error("provider exploded")).toBeUndefined();
+    expect(partial_messages_of(null)).toBeUndefined();
+    expect(history_after_run_error(null)).toBeUndefined();
+
+    const bad = new Error("shape");
+    Object.defineProperty(bad, "lich_partial_messages", { value: "nope" });
+    expect(partial_messages_of(bad)).toBeUndefined();
+    expect(history_after_run_error(bad)).toBeUndefined();
   });
 });
