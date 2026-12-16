@@ -48,6 +48,12 @@ export async function spawn_lich_serve(
   }
 }
 
+/** Discard further stdout/stderr so a full pipe cannot stall `lich serve`. */
+function drain_child_stdio(child: ChildProcess): void {
+  child.stdout?.resume();
+  child.stderr?.resume();
+}
+
 export function wait_for_boot(child: ChildProcess, timeout_ms: number): Promise<ServeBootInfo> {
   return new Promise((resolve, reject) => {
     let buffer = "";
@@ -93,6 +99,9 @@ export function wait_for_boot(child: ChildProcess, timeout_ms: number): Promise<
       }
       settled = true;
       cleanup();
+      // Dropping the boot listeners pauses the pipes. Later server logs would
+      // fill them and block the child inside console.error.
+      drain_child_stdio(child);
       resolve(boot);
     };
     const finish_reject = (error: Error): void => {
