@@ -1,6 +1,6 @@
 import os from "node:os";
 import { EventEmitter } from "node:events";
-import type { ChildProcess } from "node:child_process";
+import { spawn, type ChildProcess } from "node:child_process";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { spawn_lich_serve, wait_for_boot } from "./serve-process.js";
 
@@ -12,14 +12,57 @@ interface FakeChild extends EventEmitter {
 
 function make_fake_child(): FakeChild {
   const child = new EventEmitter() as FakeChild;
-  child.stdout = new EventEmitter();
-  child.stderr = new EventEmitter();
+  child.stdout = Object.assign(new EventEmitter(), { resume: () => undefined });
+  child.stderr = Object.assign(new EventEmitter(), { resume: () => undefined });
   child.killed = false;
   return child;
 }
 
 function make_fake_boot_line(): string {
   return '{"port":41234,"token":"boot-token"}\n';
+}
+
+/** Prints boot JSON, then after the parent detaches, floods stderr and marks stdout. */
+const CHILD_AFTER_BOOT = `
+process.stdout.write(JSON.stringify({ port: 1, token: "t" }) + "\\n");
+setTimeout(() => {
+  let n = 0;
+  const chunk = "x".repeat(8192);
+  const pump = () => {
+    while (n < 256 * 1024) {
+      const ok = process.stderr.write(chunk);
+      n += chunk.length;
+      if (ok === false) {
+        process.stderr.once("drain", pump);
+        return;
+      }
+    }
+    process.stdout.write("alive\\n");
+  };
+  pump();
+}, 200);
+`;
+
+function read_stdout_until(child: ChildProcess, marker: string, timeout_ms: number): Promise<string> {
+  return new Promise((resolve, reject) => {
+    let buffer = "";
+    const timer = setTimeout(() => {
+      cleanup();
+      reject(new Error(`timed out waiting for ${JSON.stringify(marker)}; saw ${JSON.stringify(buffer)}`));
+    }, timeout_ms);
+    const on_data = (chunk: Buffer | string): void => {
+      buffer += String(chunk);
+      if (buffer.includes(marker) === true) {
+        cleanup();
+        resolve(buffer);
+      }
+    };
+    const cleanup = (): void => {
+      clearTimeout(timer);
+      child.stdout?.off("data", on_data);
+    };
+    child.stdout?.on("data", on_data);
+  });
 }
 
 /** wait_for_boot expects a real ChildProcess; the fake only needs the events it subscribes to. */
@@ -41,6 +84,20 @@ describe("wait_for_boot", () => {
     const pending = wait_for_boot_fake(child, 5_000);
     child.stdout.emit("data", make_fake_boot_line());
     await expect(pending).resolves.toEqual({ port: 41234, token: "boot-token" });
+  });
+
+  it("keeps the child running after boot when stderr exceeds the pipe buffer", async () => {
+    const child = spawn(process.execPath, ["-e", CHILD_AFTER_BOOT], { stdio: ["ignore", "pipe", "pipe"] });
+    try {
+      const boot = await wait_for_boot(child, 5_000);
+      expect(boot).toEqual({ port: 1, token: "t" });
+      const marker = await read_stdout_until(child, "alive\n", 3_000);
+      expect(marker).toContain("alive");
+    } finally {
+      if (child.exitCode === null) {
+        child.kill("SIGKILL");
+      }
+    }
   });
 
   it("rejects with stable text on boot timeout and logs stderr details", async () => {
