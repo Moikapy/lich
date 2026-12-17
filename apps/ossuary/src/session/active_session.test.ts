@@ -48,4 +48,17 @@ describe("active_session bridge", () => {
     stop();
     expect(got).toBe("late");
   });
+
+  it("keeps a published binding when a subscriber throws", () => {
+    subscribe_active_session(() => {
+      throw new Error("pane failed");
+    });
+    expect(() => bind_active_session({ session_id: "kept", source: "create" })).toThrow("pane failed");
+    let seen: string | undefined;
+    subscribe_active_session((binding) => {
+      seen = binding.session_id;
+    });
+    expect(seen).toBe("kept");
+    expect(get_active_session()).toMatchObject({ session_id: "kept", source: "create", seq: 1 });
+  });
 });

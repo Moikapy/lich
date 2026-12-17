@@ -133,4 +133,42 @@ describe("session_actions", () => {
     expect(abort_rpc).not.toHaveBeenCalled();
     expect(clear_rpc).not.toHaveBeenCalled();
   });
+
+  it("clear_active keeps the current binding when clear fails", async () => {
+    bind_active_session({ session_id: "s4", source: "create" });
+    clear_rpc.mockRejectedValueOnce(new Error("clear failed"));
+    await expect(clear_active_session()).rejects.toThrow("clear failed");
+    expect(abort_rpc).toHaveBeenCalledWith("s4");
+    expect(get_active_session()).toMatchObject({ session_id: "s4", source: "create" });
+  });
+
+  it("start_fresh does not abort or clear when nothing is active", async () => {
+    create_rpc.mockResolvedValueOnce("fresh-5");
+    await start_fresh_session();
+    expect(abort_rpc).not.toHaveBeenCalled();
+    expect(clear_rpc).not.toHaveBeenCalled();
+    expect(get_active_session()).toMatchObject({ session_id: "fresh-5", source: "create" });
+  });
+
+  it("start_fresh does not clear the bag when create returns the same id", async () => {
+    bind_active_session({ session_id: "same", source: "auto_create" });
+    create_rpc.mockResolvedValueOnce("same");
+    await start_fresh_session();
+    expect(abort_rpc).not.toHaveBeenCalled();
+    expect(clear_rpc).not.toHaveBeenCalled();
+    expect(get_active_session()).toMatchObject({ session_id: "same", source: "create" });
+  });
+
+  it("start_fresh leaves the previous bag bound when create fails", async () => {
+    bind_active_session({ session_id: "old", source: "resume", resume_id: "alpha" });
+    create_rpc.mockRejectedValueOnce(new Error("create failed"));
+    await expect(start_fresh_session()).rejects.toThrow("create failed");
+    expect(abort_rpc).not.toHaveBeenCalled();
+    expect(clear_rpc).not.toHaveBeenCalled();
+    expect(get_active_session()).toMatchObject({
+      session_id: "old",
+      source: "resume",
+      resume_id: "alpha",
+    });
+  });
 });
