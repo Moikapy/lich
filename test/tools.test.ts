@@ -1,5 +1,5 @@
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { symlinkSync } from "node:fs";
+import { chmodSync, symlinkSync } from "node:fs";
 import { mkdir, mkdtemp, readFile, readdir, unlink, rmdir, writeFile } from "node:fs/promises";
 import type { Dirent } from "node:fs";
 import path from "node:path";
@@ -302,6 +302,43 @@ describe("read/write/edit", () => {
     const result = await executor.execute("read_file", { path: "rw/absent.txt" });
     expect(result.ok).toBe(false);
     expect(result.error).toBe("not_found: rw/absent.txt");
+  });
+
+  it("read_file does not treat an unsearchable directory as a missing file", async () => {
+    const registry = new ToolRegistry();
+    register_builtin_tools(registry);
+    const executor = make_executor(registry);
+    await write_temp(tmp_root, "sealed/secret.txt", "SECRET_BODY");
+    await write_temp(tmp_root, "visible.txt", "shown");
+    const sealed = path.join(tmp_root, "sealed");
+    chmodSync(sealed, 0);
+    try {
+      const read = await executor.execute("read_file", { path: "sealed/secret.txt" });
+      expect(read.ok).toBe(false);
+      expect(read.output).toBe("");
+      expect(read.error?.startsWith("not_found")).toBe(false);
+      expect(read.error?.includes("EACCES")).toBe(true);
+      expect(read.error?.includes("SECRET_BODY")).toBe(false);
+
+      const listed = await executor.execute("list_dir", { path: ".", depth: 2 });
+      expect(listed.ok).toBe(true);
+      expect(listed.output).toContain("visible.txt");
+      expect(listed.output).not.toContain("secret.txt");
+      expect(listed.output).not.toContain("SECRET_BODY");
+
+      const searched = await executor.execute("grep_files", { pattern: "SECRET_BODY", path: "." });
+      expect(searched.ok).toBe(true);
+      expect(searched.output).not.toContain("SECRET_BODY");
+
+      const direct = await executor.execute("grep_files", { pattern: "SECRET_BODY", path: "sealed/secret.txt" });
+      expect(direct.ok).toBe(false);
+      expect(direct.output).toBe("");
+      expect(direct.error?.includes("EACCES")).toBe(true);
+      expect(direct.error?.includes("SECRET_BODY")).toBe(false);
+    } finally {
+      chmodSync(sealed, 0o755);
+    }
+    expect(await read_temp(tmp_root, "sealed/secret.txt")).toBe("SECRET_BODY");
   });
 
   it("edit_file replaces a unique match", async () => {
