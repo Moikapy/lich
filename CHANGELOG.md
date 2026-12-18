@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Context compression that returns an empty or blank summary no longer drops
+  older turns. The run keeps its history and backs off, the same as when the
+  summarizer call fails.
 - Serve: the package ships `schemas/serve-protocol.schema.json`, a JSON Schema
   of the wire protocol generated from `src/serve/protocol.ts`, for non-TS
   clients (#144).

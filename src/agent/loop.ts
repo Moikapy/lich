@@ -277,7 +277,11 @@ async function compress_if_needed(
     history,
     { budget_tokens, keep_recent: KEEP_RECENT_TURNS, signal: params.signal },
   );
-  replace_history(history, outcome.messages);
+  // summary_chars === 0 means the summarizer failed or returned nothing.
+  // Installing that outcome would drop the older turns it failed to summarize.
+  if (outcome.summary_chars > 0) {
+    replace_history(history, outcome.messages);
+  }
   emitter?.emit({
     type: "compress_end",
     summary_chars: outcome.summary_chars,
