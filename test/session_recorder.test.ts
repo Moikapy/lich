@@ -5,7 +5,7 @@ import { mkdir, mkdtemp, readFile, rm } from "node:fs/promises";
 import path from "node:path";
 import { afterAll, describe, expect, it } from "vitest";
 import type { AgentEventBody } from "../src/agent/events.js";
-import { create_session_recorder } from "../src/session/recorder.js";
+import { create_session_recorder, mark_session_seeded } from "../src/session/recorder.js";
 import { open_session, read_session_messages, type SessionRecord } from "../src/session/store.js";
 import { TMP_BASE } from "./helpers/tmp_base.js";
 
@@ -211,5 +211,91 @@ describe("session recorder", () => {
       "user:b",
       "assistant:reply-b",
     ]);
+  });
+
+  it("still writes history when an owned run seeds a handle already marked seeded", async () => {
+    const dir = await make_temp_dir();
+    const handle = await open_session(dir, "owned-mark");
+    mark_session_seeded(handle);
+    const recorder = create_session_recorder(handle);
+    await recorder.seed({
+      input: "next",
+      history: [
+        { role: "user", content: "prior" },
+        { role: "assistant", content: "kept" },
+      ],
+      system_prompt: "sys",
+      owned: true,
+    });
+    recorder.on_event(llm_end("reply"));
+    await recorder.flush();
+
+    const messages = await read_session_messages(handle.path);
+    expect(messages.map((message) => `${message.role}:${"content" in message ? message.content : ""}`)).toEqual([
+      "system:sys",
+      "user:prior",
+      "assistant:kept",
+      "user:next",
+      "assistant:reply",
+    ]);
+  });
+
+  it("keeps an empty tool-call assistant and a failed tool, and drops non-transcript events", async () => {
+    const dir = await make_temp_dir();
+    const handle = await open_session(dir, "tool-fail");
+    const recorder = create_session_recorder(handle);
+    await recorder.seed({
+      input: "go",
+      history: [],
+      system_prompt: undefined,
+      owned: true,
+    });
+    recorder.on_event({ type: "turn_start", turn: 1 });
+    recorder.on_event({ type: "llm_start", turn: 1 });
+    recorder.on_event({
+      type: "tool_call_start",
+      turn: 1,
+      call: { id: "c1", name: "read_file", args: { path: "a.txt" } },
+    });
+    recorder.on_event(llm_end("", true));
+    recorder.on_event({ type: "error", error: { kind: "Error", message: "SECRET_ERR" } });
+    recorder.on_event(tool_call_end(false));
+    recorder.on_event({
+      type: "final",
+      message: { role: "assistant", content: "SECRET_FINAL" },
+      result: {
+        message: { role: "assistant", content: "SECRET_FINAL" },
+        usage: { prompt_tokens: 0, completion_tokens: 0, total_tokens: 0 },
+        finish_reason: "stop",
+        model: "mock",
+        provider_name: "mock",
+      },
+    });
+    recorder.on_event({ type: "compress_end", summary_chars: 0 });
+    recorder.on_event({ type: "run_end", stopped_reason: "final", turns_used: 1 });
+    await recorder.flush();
+
+    const raw = await readFile(handle.path, "utf8");
+    expect(raw).not.toContain("SECRET_ERR");
+    expect(raw).not.toContain("SECRET_FINAL");
+    expect(raw).not.toContain("turn_start");
+    const compress = (await read_records(handle.path)).find((record) => record.meta?.event === "compress_end");
+    expect(compress?.meta?.summary_chars).toBe(0);
+    expect((await read_records(handle.path)).some((record) => record.meta?.event === "run_end")).toBe(false);
+
+    const messages = await read_session_messages(handle.path);
+    expect(messages.map((message) => message.role)).toEqual(["user", "assistant", "tool"]);
+    expect(messages[1]).toMatchObject({
+      role: "assistant",
+      content: "",
+      tool_calls: [{ id: "c1", name: "read_file", args: { path: "a.txt" } }],
+    });
+    expect(messages[2]).toMatchObject({
+      role: "tool",
+      tool_call_id: "c1",
+      name: "read_file",
+      is_error: true,
+      content: JSON.stringify({ ok: false, output: "", error: "missing" }),
+    });
   });
 });
