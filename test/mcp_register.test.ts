@@ -35,4 +35,27 @@ describe("register_listed", () => {
     expect(warn).toHaveBeenCalledTimes(1);
     expect(String(warn.mock.calls[0]?.[0])).toContain("editor/open_file");
   });
+
+  it("allowlists the cased sanitized name and does not delete punctuation", () => {
+    const registry = new ToolRegistry();
+    register_listed(
+      registry,
+      "Editor",
+      [
+        { name: "Open-File", description: "cased", parameters },
+        { name: "a.b", description: "dotted", parameters },
+        { name: "caf\u00e9", description: "accent", parameters },
+      ],
+      ["mcp_Editor_Open_File", "mcp_Editor_a_b", "mcp_Editor_caf_"],
+      session,
+    );
+    expect(registry.list().map((tool) => tool.name)).toEqual([
+      "mcp_Editor_Open_File",
+      "mcp_Editor_a_b",
+      "mcp_Editor_caf_",
+    ]);
+    expect(registry.has("mcp_editor_open_file")).toBe(false);
+    expect(registry.has("mcp_Editor_ab")).toBe(false);
+    expect(registry.has("mcp_Editor_caf")).toBe(false);
+  });
 });

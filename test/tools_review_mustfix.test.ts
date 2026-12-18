@@ -115,6 +115,29 @@ describe("S-2 SSRF helpers", () => {
     }
   });
 
+  it("blocks the multicast floor and keeps uppercase mapped public addresses", async () => {
+    const saved = process.env["LICH_ALLOW_PRIVATE_URLS"];
+    delete process.env["LICH_ALLOW_PRIVATE_URLS"];
+    try {
+      expect(is_blocked_ip("223.255.255.255")).toBe(false);
+      expect(is_blocked_ip("224.0.0.0")).toBe(true);
+      expect(is_blocked_ip("::FFFF:8.8.8.8")).toBe(false);
+      expect(is_blocked_ip("::FFFF:10.1.2.3")).toBe(true);
+      expect(is_blocked_ip("::FFFF:127.0.0.1")).toBe(true);
+      await expect(resolve_public_ip("223.255.255.255")).resolves.toBe("223.255.255.255");
+      await expect(resolve_public_ip("224.0.0.0")).rejects.toThrow(/blocked_url: 224\.0\.0\.0/);
+      await expect(resolve_public_ip("::FFFF:8.8.8.8")).resolves.toBe("::FFFF:8.8.8.8");
+      await expect(resolve_public_ip("::FFFF:10.1.2.3")).rejects.toThrow(/blocked_url: ::FFFF:10\.1\.2\.3/);
+      await expect(resolve_public_ip("::FFFF:127.0.0.1")).rejects.toThrow(/blocked_url: ::FFFF:127\.0\.0\.1/);
+    } finally {
+      if (saved === undefined) {
+        delete process.env["LICH_ALLOW_PRIVATE_URLS"];
+      } else {
+        process.env["LICH_ALLOW_PRIVATE_URLS"] = saved;
+      }
+    }
+  });
+
   it("rejects mapped loopback and CGNAT literals before DNS", async () => {
     if (private_urls_allowed() === true) {
       return;
