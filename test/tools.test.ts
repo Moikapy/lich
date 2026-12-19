@@ -326,6 +326,20 @@ describe("read/write/edit", () => {
     expect(not_unique.error?.includes("old_string_not_unique (2 occurrences)")).toBe(true);
   });
 
+  it("edit_file reports not_found for a missing file and does not create it", async () => {
+    const registry = new ToolRegistry();
+    register_builtin_tools(registry);
+    const executor = make_executor(registry);
+    const missing = await executor.execute("edit_file", {
+      path: "edit/absent.txt",
+      old_string: "a",
+      new_string: "b",
+    });
+    expect(missing.ok).toBe(false);
+    expect(missing.error).toBe("not_found: edit/absent.txt");
+    await expect(read_temp(tmp_root, "edit/absent.txt")).rejects.toMatchObject({ code: "ENOENT" });
+  });
+
   it("edit_file replace_all replaces every occurrence", async () => {
     const registry = new ToolRegistry();
     register_builtin_tools(registry);

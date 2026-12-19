@@ -1,5 +1,5 @@
 import { describe, expect, it, afterEach } from "vitest";
-import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { chmod, mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
 import {
   apply_event,
@@ -421,6 +421,21 @@ describe("load_resume_view", () => {
     await expect(read_transcript_or_not_found(path.join(dir, "missing.jsonl"))).rejects.not.toThrow(
       /ENOENT/,
     );
+  });
+
+  it("rethrows a non-ENOENT transcript read instead of calling it missing", async () => {
+    const dir = await make_session_dir();
+    const file_path = path.join(dir, "sealed.jsonl");
+    await write_transcript(dir, "sealed", [{ role: "user", content: "SECRET_BODY" }]);
+    await chmod(file_path, 0);
+    try {
+      await expect(read_transcript_or_not_found(file_path)).rejects.toMatchObject({ code: "EACCES" });
+      await expect(read_transcript_or_not_found(file_path)).rejects.not.toThrow(
+        "session not found (transcript deleted)",
+      );
+    } finally {
+      await chmod(file_path, 0o600);
+    }
   });
 });
 
