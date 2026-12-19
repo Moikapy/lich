@@ -1110,6 +1110,11 @@ describe("webhook adapter", () => {
       });
       expect(numeric.status).toBe(200);
       expect(seen).toEqual(["webhook:42:7:hi"]);
+
+      const malformed = await fetch(base, { method: "POST", body: "{not-json" });
+      expect(malformed.status).toBe(400);
+      expect(await malformed.text()).toBe('{"error":"text is required"}');
+      expect(seen).toEqual(["webhook:42:7:hi"]);
     } finally {
       await adapter.stop();
       rmSync(work_dir, { recursive: true, force: true });

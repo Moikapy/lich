@@ -9,6 +9,7 @@ import { Agent } from "../src/agent/agent.js";
 import { parse_agent_config } from "../src/agent/config.js";
 import { catalog_client_entry } from "../src/mcp/mcp_catalog_entry.js";
 import { plan_stdio } from "../src/mcp/mcp_plan.js";
+import { refuse_mcp_entry } from "../src/mcp/mcp_pin.js";
 import { create_line_queue } from "../src/mcp/mcp_lines.js";
 import { attach_enabled_mcp_tools } from "../src/mcp/mcp_tools.js";
 import type { LineSpawner } from "../src/mcp/mcp_stdio.js";
@@ -135,6 +136,7 @@ describe("mcp refusal", () => {
     const project = path.join(work_dir, "game");
     const binary = path.join(work_dir, "redot");
     await writeFile(binary, "");
+    expect(refuse_mcp_entry("lab", {})).toBe("refused mcp entry");
     expect(plan_stdio("lab", "npx", ["-y", "addon"], undefined)).toMatch(/download command 'npx'/);
     expect(plan_stdio("lab", "uvx", ["addon"], undefined)).toMatch(/uvx/);
     expect(plan_stdio("lab", "curl", ["https://example.invalid/addon"], undefined)).toMatch(/curl/);

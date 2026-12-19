@@ -2,6 +2,8 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } 
 import dns from "node:dns/promises";
 import { mkdir, mkdtemp, readdir, rmdir, unlink, writeFile } from "node:fs/promises";
 import type { Dirent } from "node:fs";
+import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
+import type { AddressInfo } from "node:net";
 import path from "node:path";
 import { register_builtin_tools } from "../src/tools/builtin/index.js";
 import { TMP_BASE } from "./helpers/tmp_base.js";
@@ -266,6 +268,103 @@ describe("fetch_url", () => {
     const called = fetch_mock.mock.calls[0] as unknown as [string] | undefined;
     expect(called?.[0]).toBe("https://example.com/zen");
     expect(String(called?.[0])).not.toMatch(/93\.184\.216\.34/);
+  });
+});
+
+describe("pinned http fetch", () => {
+  it("blocks loopback before the real socket, then pins method, body, and cookies when allowed", async () => {
+    restore_fetch();
+    const saved = process.env["LICH_ALLOW_PRIVATE_URLS"];
+    delete process.env["LICH_ALLOW_PRIVATE_URLS"];
+    let hits = 0;
+    const server = createServer((req: IncomingMessage, res: ServerResponse) => {
+      hits += 1;
+      const chunks: Buffer[] = [];
+      req.on("data", (chunk: Buffer) => {
+        chunks.push(chunk);
+      });
+      req.on("end", () => {
+        res.statusCode = 200;
+        res.setHeader("set-cookie", ["a=1", "b=2"]);
+        res.end(`host=${req.headers.host};method=${req.method};body=${Buffer.concat(chunks).toString("utf8")}`);
+      });
+    });
+    await new Promise<void>((resolve) => {
+      server.listen(0, "127.0.0.1", resolve);
+    });
+    const port = (server.address() as AddressInfo).port;
+    try {
+      await expect(safe_fetch(`http://127.0.0.1:${port}/secret`)).rejects.toThrow(/blocked_url/);
+      expect(hits).toBe(0);
+
+      process.env["LICH_ALLOW_PRIVATE_URLS"] = "1";
+      const response = await safe_fetch(`http://127.0.0.1:${port}/ok`, { method: "POST", body: "payload" });
+      expect(response.status).toBe(200);
+      expect(await response.text()).toBe(`host=127.0.0.1:${port};method=POST;body=payload`);
+      expect(response.headers.getSetCookie()).toEqual(["a=1", "b=2"]);
+      expect(hits).toBe(1);
+    } finally {
+      if (saved === undefined) {
+        delete process.env["LICH_ALLOW_PRIVATE_URLS"];
+      } else {
+        process.env["LICH_ALLOW_PRIVATE_URLS"] = saved;
+      }
+      await new Promise<void>((resolve, reject) => {
+        server.close((error) => {
+          if (error !== undefined) {
+            reject(error);
+            return;
+          }
+          resolve();
+        });
+      });
+    }
+  });
+
+  it("aborts a pinned request that is already cancelled or cancelled in flight", async () => {
+    restore_fetch();
+    const saved = process.env["LICH_ALLOW_PRIVATE_URLS"];
+    process.env["LICH_ALLOW_PRIVATE_URLS"] = "1";
+    let release: (() => void) | undefined;
+    const started = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const server = createServer((_req: IncomingMessage, res: ServerResponse) => {
+      release?.();
+      res.writeHead(200);
+    });
+    await new Promise<void>((resolve) => {
+      server.listen(0, "127.0.0.1", resolve);
+    });
+    const port = (server.address() as AddressInfo).port;
+    const url = `http://127.0.0.1:${port}/hang`;
+    try {
+      const already = new AbortController();
+      already.abort();
+      await expect(safe_fetch(url, { signal: already.signal })).rejects.toThrow(/aborted/);
+
+      const inflight = new AbortController();
+      const pending = safe_fetch(url, { signal: inflight.signal });
+      await started;
+      inflight.abort();
+      await expect(pending).rejects.toThrow(/aborted/);
+    } finally {
+      if (saved === undefined) {
+        delete process.env["LICH_ALLOW_PRIVATE_URLS"];
+      } else {
+        process.env["LICH_ALLOW_PRIVATE_URLS"] = saved;
+      }
+      server.closeAllConnections();
+      await new Promise<void>((resolve, reject) => {
+        server.close((error) => {
+          if (error !== undefined) {
+            reject(error);
+            return;
+          }
+          resolve();
+        });
+      });
+    }
   });
 });
 

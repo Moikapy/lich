@@ -148,6 +148,37 @@ describe("openai compat provider", () => {
     expect(request_headers(first_request)["authorization"]).toBeUndefined();
   });
 
+  it("throws auth without calling fetch when the well-known host has no api key", async () => {
+    const saved = process.env["OPENAI_API_KEY"];
+    delete process.env["OPENAI_API_KEY"];
+    try {
+      const { fetch_fn, requests } = mock_fetch(() => ({ status: 200, body: OPENAI_OK_BODY }));
+      const missing = new OpenAICompatProvider(
+        openai_config({ name: "openai-nokey", api_key: undefined, fetch_fn }),
+      );
+      const failure = await missing.chat([{ role: "user", content: "hi" }], []).catch((error: unknown) => error);
+      expect(failure).toBeInstanceOf(ProviderError);
+      expect((failure as ProviderError).kind).toBe("auth");
+      expect((failure as ProviderError).message).toContain('missing api key for provider "openai-nokey"');
+      expect(requests.length).toBe(0);
+
+      process.env["OPENAI_API_KEY"] = "";
+      const blank = new OpenAICompatProvider(
+        openai_config({ name: "openai-blank", api_key: "", fetch_fn }),
+      );
+      const blank_failure = await blank.chat([{ role: "user", content: "hi" }], []).catch((error: unknown) => error);
+      expect(blank_failure).toBeInstanceOf(ProviderError);
+      expect((blank_failure as ProviderError).kind).toBe("auth");
+      expect(requests.length).toBe(0);
+    } finally {
+      if (saved === undefined) {
+        delete process.env["OPENAI_API_KEY"];
+      } else {
+        process.env["OPENAI_API_KEY"] = saved;
+      }
+    }
+  });
+
   it("parses the success response including tool calls, usage, and finish reason", async () => {
     const { fetch_fn } = mock_fetch(() => ({
       status: 200,
@@ -709,6 +740,30 @@ describe("anthropic provider", () => {
       expect(requests.length).toBe(0);
     } finally {
       if (saved_key !== undefined) {
+        process.env["ANTHROPIC_API_KEY"] = saved_key;
+      }
+    }
+  });
+
+  it("throws auth without calling fetch when the anthropic env key is blank", async () => {
+    const saved_key = process.env["ANTHROPIC_API_KEY"];
+    process.env["ANTHROPIC_API_KEY"] = "";
+    try {
+      const { fetch_fn, requests } = mock_fetch(() => ({ status: 200, body: {} }));
+      const provider = new AnthropicProvider({
+        kind: "anthropic",
+        name: "claude-blank",
+        model: "claude-test",
+        fetch_fn,
+      });
+      const failure = await provider.chat([{ role: "user", content: "hi" }], []).catch((error: unknown) => error);
+      expect(failure).toBeInstanceOf(ProviderError);
+      expect((failure as ProviderError).kind).toBe("auth");
+      expect(requests.length).toBe(0);
+    } finally {
+      if (saved_key === undefined) {
+        delete process.env["ANTHROPIC_API_KEY"];
+      } else {
         process.env["ANTHROPIC_API_KEY"] = saved_key;
       }
     }

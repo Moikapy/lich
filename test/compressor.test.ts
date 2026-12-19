@@ -85,6 +85,8 @@ describe("compress_messages", () => {
     expect(transcript_char_budget(100000)).toBe(24000);
     expect(transcript_char_budget(1000)).toBe(8000);
     expect(truncate_head_tail("abcdefghij", 6).length).toBeLessThanOrEqual(6);
+    expect(truncate_head_tail("abcdefghij", 0)).toBe("");
+    expect(truncate_head_tail("abcdefghij", -4)).toBe("");
 
     const requests: Message[][] = [];
     const chat: ChatFn = async (messages) => {
