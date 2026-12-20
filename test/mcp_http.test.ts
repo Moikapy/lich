@@ -38,6 +38,12 @@ describe("mcp http pipe", () => {
     await expect(pipe.request("ping", {})).rejects.toThrow("mcp error");
   });
 
+  it("rejects a response body that is not JSON", async () => {
+    const fetch_fn = (async () => new Response("not-json", { status: 200 })) as typeof fetch;
+    const pipe = http_pipe(LOOPBACK, fetch_fn);
+    await expect(pipe.request("ping", {})).rejects.toThrow();
+  });
+
   it("rejects an already-aborted request before fetch", async () => {
     const fetch_fn = vi.fn(async () => new Response("{}")) as typeof fetch;
     const pipe = http_pipe(LOOPBACK, fetch_fn);

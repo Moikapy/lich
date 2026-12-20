@@ -4,7 +4,7 @@
  */
 import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { Agent } from "../src/agent/agent.js";
 import { parse_agent_config } from "../src/agent/config.js";
 import { catalog_client_entry } from "../src/mcp/mcp_catalog_entry.js";
@@ -22,6 +22,7 @@ const REDOT_ARGS = ["--headless", "--mcp-server", "--path"] as const;
 const REDOT_TOOLS = ["scene_action", "resource_action", "code_intel", "project_config", "game_control"];
 
 afterEach(async () => {
+  vi.useRealTimers();
   for (const dir of created.splice(0)) {
     await rm(dir, { recursive: true, force: true });
   }
@@ -97,6 +98,31 @@ function empty_record(): SpawnRecord {
 function boom_spawn(): LineSpawner {
   return () => {
     throw new Error("spawned");
+  };
+}
+
+/** Stdio child that accepts writes and never answers, so attach must time out. */
+function hung_spawner(record: SpawnRecord): LineSpawner {
+  return (command, args, env) => {
+    record.calls += 1;
+    record.command = command;
+    record.args = args;
+    record.env = env;
+    const queue = create_line_queue();
+    return {
+      write_line(line: string): void {
+        const msg = JSON.parse(line) as { method?: string };
+        if (typeof msg.method === "string") {
+          record.methods.push(msg.method);
+        }
+      },
+      read_line: () => queue.read(),
+      stop(): void {
+        record.stopped += 1;
+        queue.close();
+      },
+      failed: () => undefined,
+    };
   };
 }
 
@@ -404,6 +430,30 @@ describe("mcp handshake", () => {
 });
 
 describe("mcp tool disablement", () => {
+  it("attaches MCP once across two runs on the same agent", async () => {
+    const work_dir = await temp_dir("mcp-once");
+    const binary = path.join(work_dir, "redot");
+    await writeFile(binary, "");
+    const record = empty_record();
+    const fetch_fn: typeof fetch = async () => new Response(JSON.stringify(chat_ok()), { status: 200 });
+    const agent = new Agent(parse_agent_config({
+      providers: [{ ...providers[0], base_url: "http://127.0.0.1:9", fetch_fn }],
+      work_dir,
+      log_level: "error",
+      tools_enabled: "all",
+      mcp_servers: { redot: { enabled: true, command: binary, args: redot_args(path.join(work_dir, "game")) } },
+    }), [], { mcp: { spawn: mock_spawner(record) } });
+    try {
+      await agent.run({ input: "ping" });
+      await agent.run({ input: "pong" });
+      expect(record.calls).toBe(1);
+      expect(record.stopped).toBe(0);
+    } finally {
+      agent.close();
+    }
+    expect(record.stopped).toBe(1);
+  });
+
   it("closes stdio sessions on agent.close so the child stops", async () => {
     const work_dir = await temp_dir("mcp-close");
     const binary = path.join(work_dir, "redot");
@@ -424,6 +474,75 @@ describe("mcp tool disablement", () => {
     expect(record.stopped).toBe(1);
     agent.close();
     expect(record.stopped).toBe(1);
+  });
+
+  it("skips a hung stdio server after the attach deadline and still attaches the next one", async () => {
+    const work_dir = await temp_dir("mcp-hang");
+    const hung_bin = path.join(work_dir, "hung");
+    const lab_bin = path.join(work_dir, "lab");
+    await writeFile(hung_bin, "");
+    await writeFile(lab_bin, "");
+    const hung = empty_record();
+    const lab = empty_record();
+    const spawn: LineSpawner = (command, args, env) => {
+      if (command === hung_bin) {
+        return hung_spawner(hung)(command, args, env);
+      }
+      return mock_spawner(lab, ["ping"])(command, args, env);
+    };
+    const registry = new ToolRegistry();
+    const config = parse_agent_config({
+      providers,
+      work_dir,
+      log_level: "error",
+      tools_enabled: "all",
+      mcp_servers: {
+        hung: { enabled: true, command: hung_bin, args: ["--stdio"] },
+        lab: { enabled: true, command: lab_bin, args: ["--stdio"] },
+      },
+    });
+    vi.useFakeTimers();
+    const pending = attach_enabled_mcp_tools(registry, config, { spawn });
+    await vi.advanceTimersByTimeAsync(14999);
+    expect(hung.stopped).toBe(0);
+    expect(registry.list()).toEqual([]);
+    await vi.advanceTimersByTimeAsync(1);
+    const sessions = await pending;
+    expect(hung.calls).toBe(1);
+    expect(hung.methods).toEqual(["initialize"]);
+    expect(hung.stopped).toBe(1);
+    expect(lab.calls).toBe(1);
+    expect(registry.list().map((tool) => tool.name)).toEqual(["mcp_lab_ping"]);
+    expect(sessions).toHaveLength(1);
+    for (const session of sessions) {
+      session.close();
+    }
+  });
+
+  it("skips a hung HTTP MCP server after the attach deadline", async () => {
+    const work_dir = await temp_dir("mcp-http-hang");
+    let fetches = 0;
+    const fetch_fn: typeof fetch = () => {
+      fetches += 1;
+      return new Promise(() => undefined);
+    };
+    const registry = new ToolRegistry();
+    const config = parse_agent_config({
+      providers,
+      work_dir,
+      log_level: "error",
+      tools_enabled: "all",
+      mcp_servers: { loop: { enabled: true, url: "http://127.0.0.1:9/mcp" } },
+    });
+    vi.useFakeTimers();
+    const pending = attach_enabled_mcp_tools(registry, config, { fetch_fn });
+    await vi.advanceTimersByTimeAsync(14999);
+    expect(fetches).toBe(1);
+    expect(registry.list()).toEqual([]);
+    await vi.advanceTimersByTimeAsync(1);
+    const sessions = await pending;
+    expect(sessions).toEqual([]);
+    expect(registry.list()).toEqual([]);
   });
 
   it("stays off unless enabled and tools_enabled allows the names", async () => {
