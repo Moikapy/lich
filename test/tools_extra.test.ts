@@ -206,7 +206,7 @@ describe("fetch_url", () => {
   it("refuses a redirect Location that is not http(s) and does not fetch the next hop", async () => {
     vi.mocked(dns.lookup).mockImplementation(async (hostname: string, options?: unknown) => {
       if (hostname.length === 0) {
-        throw Object.assign(new Error("ENOTFOUND"), { code: "ENOTFOUND" });
+        return [] as never;
       }
       if (typeof options === "object" && options !== null && (options as { all?: boolean }).all === true) {
         return [{ address: "93.184.216.34", family: 4 }] as never;
@@ -223,7 +223,7 @@ describe("fetch_url", () => {
     const result = await executor.execute("fetch_url", { url: "https://example.com/start" });
     expect(result.ok).toBe(false);
     expect(result.output).toBe("");
-    expect(result.error).toBeDefined();
+    expect(result.error?.startsWith("blocked_url")).toBe(true);
     expect(result.error).not.toContain("FILE_REDIRECT_SECRET");
     expect(fetch_mock).toHaveBeenCalledTimes(1);
   });
