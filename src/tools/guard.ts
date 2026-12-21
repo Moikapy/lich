@@ -70,7 +70,8 @@ function reject_symlink_leaf(resolved: string, target: string, base_dir: string)
 /**
  * Deny `.lich/config.json` and `.lich/profiles/` to file tools (with work_dir =
  * home these are the global identity files); allow `.lich/` writes only under
- * `skills/` and `plugins/`; deny `.env*` basenames on writes.
+ * `skills/` and `plugins/`; deny `.env*` basenames on writes. Hardlink aliases
+ * of those files are refused by inode, not by the requested path string.
  */
 export function assert_file_tool_access(work_dir: string, resolved: string, mode: "read" | "write"): void {
   const base = fs.realpathSync(path.resolve(work_dir));
@@ -93,6 +94,103 @@ export function assert_file_tool_access(work_dir: string, resolved: string, mode
     if (leaf === ".env" || leaf.startsWith(".env.")) {
       throw new Error("forbidden_path: .env*");
     }
+  }
+  deny_hardlinked_secret(base, resolved, mode);
+}
+
+const ENV_WALK_SKIP = new Set(["node_modules", ".git", "dist"]);
+
+function inode_key(info: fs.Stats): string {
+  return `${String(info.dev)}:${String(info.ino)}`;
+}
+
+function lstat_regular(target: string): fs.Stats | undefined {
+  let info: fs.Stats;
+  try {
+    info = fs.lstatSync(target);
+  } catch (err) {
+    if (is_enoent(err) === true) {
+      return undefined;
+    }
+    throw err;
+  }
+  if (info.isFile() === true) {
+    return info;
+  }
+  return undefined;
+}
+
+function walk_regular_files(
+  root: string,
+  skip_dirs: Set<string> | undefined,
+  visit: (full: string, name: string) => void,
+): void {
+  const stack: string[] = [root];
+  while (stack.length > 0) {
+    const current = stack.pop();
+    if (current === undefined) {
+      continue;
+    }
+    let entries: fs.Dirent[];
+    try {
+      entries = fs.readdirSync(current, { withFileTypes: true });
+    } catch {
+      continue;
+    }
+    for (const entry of entries) {
+      if (entry.isSymbolicLink() === true) {
+        continue;
+      }
+      const full = path.join(current, entry.name);
+      if (entry.isDirectory() === true) {
+        if (skip_dirs !== undefined && skip_dirs.has(entry.name) === true) {
+          continue;
+        }
+        stack.push(full);
+        continue;
+      }
+      if (entry.isFile() === true) {
+        visit(full, entry.name);
+      }
+    }
+  }
+}
+
+function remember_inode(denied: Map<string, string>, target: string, message: string): void {
+  const info = lstat_regular(target);
+  if (info === undefined) {
+    return;
+  }
+  const key = inode_key(info);
+  if (denied.has(key) === false) {
+    denied.set(key, message);
+  }
+}
+
+function collect_denied_inodes(base: string, mode: "read" | "write"): Map<string, string> {
+  const denied = new Map<string, string>();
+  remember_inode(denied, path.join(base, ".lich", "config.json"), "forbidden_path: .lich/config.json");
+  walk_regular_files(path.join(base, ".lich", "profiles"), undefined, (full) => {
+    remember_inode(denied, full, "forbidden_path: .lich/profiles");
+  });
+  if (mode === "write") {
+    walk_regular_files(base, ENV_WALK_SKIP, (full, name) => {
+      if (name === ".env" || name.startsWith(".env.")) {
+        remember_inode(denied, full, "forbidden_path: .env*");
+      }
+    });
+  }
+  return denied;
+}
+
+function deny_hardlinked_secret(base: string, resolved: string, mode: "read" | "write"): void {
+  const info = lstat_regular(resolved);
+  if (info === undefined || info.nlink <= 1) {
+    return;
+  }
+  const message = collect_denied_inodes(base, mode).get(inode_key(info));
+  if (message !== undefined) {
+    throw new Error(message);
   }
 }
 

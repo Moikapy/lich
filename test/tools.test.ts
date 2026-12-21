@@ -1,5 +1,5 @@
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { symlinkSync } from "node:fs";
+import { linkSync, symlinkSync } from "node:fs";
 import { mkdir, mkdtemp, readFile, readdir, unlink, rmdir, writeFile } from "node:fs/promises";
 import type { Dirent } from "node:fs";
 import path from "node:path";
@@ -536,6 +536,50 @@ describe("symlink confinement", () => {
     expect(grepped.error).not.toContain("sk-alias-secret");
     expect(await read_temp(tmp_root, ".lich/config.json")).toContain("sk-alias-secret");
     expect(await read_temp(tmp_root, ".lich/profiles/coder.md")).toBe("secret-soul\n");
+  });
+
+  it("denies hardlinks that share inodes with .lich identity files", async () => {
+    await write_temp(tmp_root, ".lich/config.json", '{"api_key":"sk-hardlink-secret"}\n');
+    await write_temp(tmp_root, ".lich/profiles/coder.md", "hardlink-soul\n");
+    await write_temp(tmp_root, ".env", "TOKEN=hardlink-env\n");
+    await write_temp(tmp_root, "plain.txt", "plain-ok\n");
+    linkSync(path.join(tmp_root, ".lich", "config.json"), path.join(tmp_root, "notes.json"));
+    linkSync(path.join(tmp_root, ".lich", "profiles", "coder.md"), path.join(tmp_root, "soul_hard.md"));
+    linkSync(path.join(tmp_root, ".env"), path.join(tmp_root, "env_alias"));
+    const registry = new ToolRegistry();
+    register_builtin_tools(registry);
+    const executor = make_executor(registry);
+    const config_read = await executor.execute("read_file", { path: "notes.json" });
+    expect(config_read.ok).toBe(false);
+    expect(config_read.output).toBe("");
+    expect(config_read.error?.startsWith("forbidden_path: .lich/config.json")).toBe(true);
+    expect(config_read.error).not.toContain("sk-hardlink-secret");
+    const config_write = await executor.execute("write_file", { path: "notes.json", content: "pwned\n" });
+    expect(config_write.ok).toBe(false);
+    expect(config_write.error?.startsWith("forbidden_path: .lich/config.json")).toBe(true);
+    const grepped = await executor.execute("grep_files", { pattern: "api_key", path: "notes.json" });
+    expect(grepped.ok).toBe(false);
+    expect(grepped.output).toBe("");
+    expect(grepped.error?.startsWith("forbidden_path: .lich/config.json")).toBe(true);
+    expect(grepped.error).not.toContain("sk-hardlink-secret");
+    const soul_read = await executor.execute("read_file", { path: "soul_hard.md" });
+    expect(soul_read.ok).toBe(false);
+    expect(soul_read.error?.startsWith("forbidden_path: .lich/profiles")).toBe(true);
+    expect(soul_read.error).not.toContain("hardlink-soul");
+    const soul_write = await executor.execute("write_file", { path: "soul_hard.md", content: "pwned\n" });
+    expect(soul_write.ok).toBe(false);
+    expect(soul_write.error?.startsWith("forbidden_path: .lich/profiles")).toBe(true);
+    expect(await read_temp(tmp_root, ".lich/config.json")).toContain("sk-hardlink-secret");
+    expect(await read_temp(tmp_root, ".lich/profiles/coder.md")).toBe("hardlink-soul\n");
+    const plain = await executor.execute("read_file", { path: "plain.txt" });
+    expect(plain.ok).toBe(true);
+    expect(plain.output).toBe("plain-ok\n");
+    const env_write = await executor.execute("write_file", { path: "env_alias", content: "TOKEN=pwned\n" });
+    expect(env_write.ok).toBe(false);
+    expect(env_write.error?.startsWith("forbidden_path: .env*")).toBe(true);
+    expect(await read_temp(tmp_root, ".env")).toBe("TOKEN=hardlink-env\n");
+    const skill = await executor.execute("write_file", { path: ".lich/skills/hardlink-ok.md", content: "# ok\n" });
+    expect(skill.ok).toBe(true);
   });
 });
 
