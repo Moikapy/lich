@@ -203,6 +203,31 @@ describe("fetch_url", () => {
     expect(fetch_mock).toHaveBeenCalledTimes(1);
   });
 
+  it("refuses a redirect Location that is not http(s) and does not fetch the next hop", async () => {
+    vi.mocked(dns.lookup).mockImplementation(async (hostname: string, options?: unknown) => {
+      if (hostname.length === 0) {
+        return [] as never;
+      }
+      if (typeof options === "object" && options !== null && (options as { all?: boolean }).all === true) {
+        return [{ address: "93.184.216.34", family: 4 }] as never;
+      }
+      return { address: "93.184.216.34", family: 4 } as never;
+    });
+    const fetch_mock = vi.fn(async () =>
+      fake_response("root:FILE_REDIRECT_SECRET", {
+        status: 302,
+        headers: { location: "file:///etc/passwd", "content-type": "text/plain" },
+      }),
+    );
+    stub_fetch(fetch_mock);
+    const result = await executor.execute("fetch_url", { url: "https://example.com/start" });
+    expect(result.ok).toBe(false);
+    expect(result.output).toBe("");
+    expect(result.error?.startsWith("blocked_url")).toBe(true);
+    expect(result.error).not.toContain("FILE_REDIRECT_SECRET");
+    expect(fetch_mock).toHaveBeenCalledTimes(1);
+  });
+
   it("stops after five redirects and does not replay a POST body", async () => {
     const calls: Array<{ url: string; method: string; body: unknown }> = [];
     set_url_guard_fetch(async (input, init) => {

@@ -353,6 +353,29 @@ describe("mcp handshake", () => {
     expect(record.stopped).toBe(1);
   });
 
+  it("does not retry a failed MCP attach on a later run of the same agent", async () => {
+    const work_dir = await temp_dir("mcp-attach-once-fail");
+    const binary = path.join(work_dir, "redot");
+    await writeFile(binary, "");
+    const record = empty_record();
+    const fetch_fn: typeof fetch = async () => new Response(JSON.stringify(chat_ok()), { status: 200 });
+    const agent = new Agent(parse_agent_config({
+      providers: [{ ...providers[0], base_url: "http://127.0.0.1:9", fetch_fn }],
+      work_dir,
+      log_level: "error",
+      tools_enabled: "all",
+      mcp_servers: { redot: { enabled: true, command: binary, args: redot_args(path.join(work_dir, "game")) } },
+    }), [], { mcp: { spawn: mock_spawner(record, REDOT_TOOLS, false) } });
+    try {
+      await agent.run({ input: "ping" });
+      await agent.run({ input: "pong" });
+      expect(record.calls).toBe(1);
+      expect(record.stopped).toBe(1);
+    } finally {
+      agent.close();
+    }
+  });
+
   it("posts JSON-RPC to loopback and does not log env secrets", async () => {
     const work_dir = await temp_dir("mcp-http");
     const secret = "super-secret-token";

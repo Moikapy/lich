@@ -3,7 +3,7 @@
  */
 import { describe, expect, it } from "vitest";
 import { create_line_queue } from "../src/mcp/mcp_lines.js";
-import type { LineChild } from "../src/mcp/mcp_child.js";
+import { failed_child, type LineChild } from "../src/mcp/mcp_child.js";
 import { stdio_pipe } from "../src/mcp/mcp_pipe.js";
 import { MCP_NAME_MAX, MCP_SCHEMA_JSON_MAX, parse_tools } from "../src/mcp/mcp_result.js";
 import { content_text } from "../src/mcp/mcp_content.js";
@@ -83,6 +83,34 @@ describe("mcp_pipe id map (M-2)", () => {
     await expect(pipe.request("first", {})).rejects.toThrow(/mcp closed the pipe/);
     await expect(pipe.request("second", {})).rejects.toThrow(/mcp closed the pipe/);
     expect(reads).toBe(1);
+    pipe.close();
+  });
+
+  it("ignores malformed lines, notifications, and string ids until the numeric reply", async () => {
+    const queue = create_line_queue();
+    const child: LineChild = {
+      write_line(): void {
+        return undefined;
+      },
+      read_line: () => queue.read(),
+      stop(): void {
+        queue.close();
+      },
+      failed: () => undefined,
+    };
+    const pipe = stdio_pipe(child);
+    const pending = pipe.request("ping", {});
+    queue.push("not-json");
+    queue.push(JSON.stringify({ jsonrpc: "2.0", method: "notifications/progress" }));
+    queue.push(JSON.stringify({ jsonrpc: "2.0", id: "1", result: { stolen: true } }));
+    queue.push(JSON.stringify({ jsonrpc: "2.0", id: 1, result: { ok: true } }));
+    await expect(pending).resolves.toEqual({ ok: true });
+    pipe.close();
+  });
+
+  it("rejects a pending request with the child spawn failure", async () => {
+    const pipe = stdio_pipe(failed_child("mcp command not found"));
+    await expect(pipe.request("initialize", {})).rejects.toThrow("mcp command not found");
     pipe.close();
   });
 });
