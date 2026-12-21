@@ -6,6 +6,7 @@
  */
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
+import { request as http_request } from "node:http";
 import { join } from "node:path";
 import { parse_agent_config } from "../src/agent/config.js";
 import {
@@ -91,6 +92,37 @@ function reply_result(reply: string, history: readonly Message[], input: string)
 function temp_work_dir(): string {
   mkdirSync(TMP_BASE, { recursive: true });
   return mkdtempSync(join(TMP_BASE, "lich-gw-"));
+}
+
+/** POST /message with the same token in two header fields. */
+function post_duplicate_token(port: number, token: string): Promise<{ status: number; body: string }> {
+  const payload = JSON.stringify({ text: "hi" });
+  return new Promise((resolve, reject) => {
+    const req = http_request(
+      {
+        hostname: "127.0.0.1",
+        port,
+        path: "/message",
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          "content-length": Buffer.byteLength(payload),
+          "x-lich-token": [token, token],
+        },
+      },
+      (response) => {
+        const chunks: Buffer[] = [];
+        response.on("data", (chunk: Buffer) => {
+          chunks.push(chunk);
+        });
+        response.on("end", () => {
+          resolve({ status: response.statusCode ?? 0, body: Buffer.concat(chunks).toString("utf8") });
+        });
+      },
+    );
+    req.on("error", reject);
+    req.end(payload);
+  });
 }
 
 /** Second handle() sees whatever cap_history stored from the first run's messages. */
@@ -589,8 +621,9 @@ describe("gateway bus", () => {
         agent_factory: () => recording_agent(records),
       });
       expect(await allowed.handle("telegram", "chat-1", "user-1", "hi")).toBe("reply-1");
+      expect(await allowed.handle("telegram", "chat-9", "user-1", "again")).toBe("reply-2");
       expect(await allowed.handle("telegram", "chat-1", "other", "nope")).toBeUndefined();
-      expect(records).toHaveLength(1);
+      expect(records).toHaveLength(2);
     } finally {
       rmSync(work_dir, { recursive: true, force: true });
     }
@@ -973,6 +1006,39 @@ describe("webhook adapter", () => {
         body: JSON.stringify({ text: "hi" }),
       });
       expect(allowed.status).toBe(200);
+    } finally {
+      await adapter.stop();
+      rmSync(work_dir, { recursive: true, force: true });
+    }
+  });
+
+  it("rejects a wrong token and a duplicated x-lich-token header", async () => {
+    const work_dir = temp_work_dir();
+    process.env.LICH_GATEWAY_TOKEN = "sekrit";
+    let port: number | undefined;
+    const seen: string[] = [];
+    const adapter = make_adapter(work_dir, "echo", (bound) => {
+      port = bound;
+    }, async (_platform, _chat, _user, text) => {
+      seen.push(text);
+      return "ok";
+    });
+    try {
+      await adapter.start();
+      if (port === undefined) {
+        throw new Error("webhook did not report a listening port");
+      }
+      const wrong = await fetch(`http://127.0.0.1:${port}/message`, {
+        method: "POST",
+        headers: { "x-lich-token": "sekrix" },
+        body: JSON.stringify({ text: "hi" }),
+      });
+      expect(wrong.status).toBe(401);
+      expect(await wrong.json()).toEqual({ error: "unauthorized" });
+      const duplicated = await post_duplicate_token(port, "sekrit");
+      expect(duplicated.status).toBe(401);
+      expect(duplicated.body).toBe('{"error":"unauthorized"}');
+      expect(seen).toEqual([]);
     } finally {
       await adapter.stop();
       rmSync(work_dir, { recursive: true, force: true });
