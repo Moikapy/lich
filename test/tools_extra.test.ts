@@ -7,6 +7,7 @@ import { register_builtin_tools } from "../src/tools/builtin/index.js";
 import { TMP_BASE } from "./helpers/tmp_base.js";
 import { ToolExecutor } from "../src/tools/executor.js";
 import { ToolRegistry } from "../src/tools/registry.js";
+import { fetch_url_tool } from "../src/tools/builtin/fetch_url.js";
 import { http_request_tool } from "../src/tools/builtin/http_request.js";
 import { is_blocked_ip, reset_url_guard_fetch, safe_fetch, set_url_guard_fetch } from "../src/tools/url_guard.js";
 
@@ -136,6 +137,16 @@ describe("fetch_url", () => {
     expect(result.output.startsWith("# 200 text/html; charset=utf-8 (")).toBe(true);
     expect(result.output.includes("[html content]")).toBe(true);
     expect(result.output.includes("hello world")).toBe(true);
+  });
+
+  it("still fetches when the tool context has no abort signal", async () => {
+    stub_fetch(vi.fn(async () => fake_response("solo", { headers: { "content-type": "text/plain" } })));
+    const result = await fetch_url_tool.execute(
+      { url: "https://example.com/solo" },
+      { work_dir: tmp_root, env: {} },
+    );
+    expect(result.ok).toBe(true);
+    expect(result.output).toContain("solo");
   });
 
   it("maps non-2xx to http_<status> error", async () => {
@@ -325,6 +336,18 @@ describe("http_request", () => {
     expect(result.output.includes("# content-type application/json")).toBe(true);
     expect(result.output.includes("# header ratelimit-remaining: 59")).toBe(true);
     expect(result.output.includes('{"ok":true}')).toBe(true);
+  });
+
+  it("labels a missing response content-type as unknown", async () => {
+    stub_fetch(vi.fn(async () => {
+      const response = fake_response("plain-body");
+      response.headers.delete("content-type");
+      return response;
+    }));
+    const result = await executor.execute("http_request", { url: "https://api.example.com/plain" });
+    expect(result.ok).toBe(true);
+    expect(result.output).toContain("# content-type unknown");
+    expect(result.output).toContain("plain-body");
   });
 
   it("reports a non-2xx status as a failure but keeps status and body", async () => {

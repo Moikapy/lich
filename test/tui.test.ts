@@ -50,6 +50,18 @@ describe("apply_event transitions", () => {
     expect(thinking.phase).toBe("thinking");
   });
 
+  it("adds compress_end usage only when the event carries it", () => {
+    const skipped = apply_event(INITIAL_UI_STATE, { type: "compress_end", summary_chars: 4 });
+    expect(skipped.usage.total_tokens).toBe(0);
+    const added = apply_event(skipped, {
+      type: "compress_end",
+      summary_chars: 4,
+      usage: usage(9),
+    });
+    expect(added.usage.total_tokens).toBe(9);
+    expect(added.compress_count).toBe(0);
+  });
+
   it("accumulates usage on llm_end without changing phase", () => {
     const thinking = apply_event(INITIAL_UI_STATE, ({ type: "llm_start", turn: 1 }));
     const ended = apply_event(thinking, {

@@ -235,6 +235,22 @@ describe("executor", () => {
     expect(result.error).toBe("cancelled");
   });
 
+  it("maps an in-flight abort throw to cancelled", async () => {
+    const registry = new ToolRegistry();
+    const controller = new AbortController();
+    registry.register(make_tool("abort_boom", async () => {
+      controller.abort();
+      throw new Error("boom-after-abort");
+    }));
+    const executor = make_executor(registry);
+    const result = await executor.execute(
+      "abort_boom",
+      {},
+      { work_dir: tmp_root, env: {}, signal: controller.signal },
+    );
+    expect(result).toEqual({ ok: false, output: "", error: "cancelled" });
+  });
+
   it("format_result renders JSON on error and raw output otherwise", () => {
     const error_json = ToolExecutor.format_result({ ok: false, output: "", error: "bad" });
     expect(error_json.startsWith("{") === true).toBe(true);
