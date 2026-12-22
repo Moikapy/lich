@@ -233,6 +233,40 @@ describe("discord inbound", () => {
     await adapter.stop();
   });
 
+  it("does not post a Discord reply when channel_id is missing", async () => {
+    remember_env();
+    process.env.LICH_DISCORD_BOT_TOKEN = "fixture-discord-token";
+    const seen: string[] = [];
+    const posts: string[] = [];
+    vi.stubGlobal("WebSocket", FakeSocket);
+    vi.stubGlobal("fetch", async (_url: unknown, init?: RequestInit) => {
+      const body = JSON.parse(typeof init?.body === "string" ? init.body : "{}") as { content?: string };
+      if (typeof body.content === "string") {
+        posts.push(body.content);
+      }
+      return new Response("{}", { status: 200 });
+    });
+    const adapter = create_discord_adapter(adapter_params(async (_platform, chat, _user, text) => {
+      seen.push(`${chat}:${text}`);
+      return `echo ${text}`;
+    }));
+    await adapter.start();
+    const socket = await wait_for_socket(0);
+    socket.emit(JSON.stringify({
+      t: "MESSAGE_CREATE",
+      d: { content: "no-channel", author: { id: "u9", bot: false } },
+    }));
+    socket.emit(JSON.stringify({
+      t: "MESSAGE_CREATE",
+      d: { channel_id: "c1", content: "ok", author: { id: "u1", bot: false } },
+    }));
+    await wait_for(() => seen.includes("c1:ok") && posts.length === 1);
+    await settle();
+    expect(posts).toEqual(["echo ok"]);
+    expect(posts.join("")).not.toContain("no-channel");
+    await adapter.stop();
+  });
+
   it("posts a one-line agent error when the handler throws", async () => {
     remember_env();
     process.env.LICH_DISCORD_BOT_TOKEN = "fixture-discord-token";

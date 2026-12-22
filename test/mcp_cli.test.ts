@@ -177,6 +177,9 @@ describe("lich mcp", () => {
       "--work-dir", work_dir, "mcp", "add", "redot",
     ])).rejects.toThrow(/needs a substitute/);
     await expect(run_cli([
+      "--work-dir", work_dir, "mcp", "add", "godot",
+    ])).rejects.toThrow(/no official MCP server/);
+    await expect(run_cli([
       "--work-dir", work_dir, "mcp", "add", "Redot", "--command", "echo",
     ])).rejects.toThrow(/snake_case/);
     await expect(run_cli([

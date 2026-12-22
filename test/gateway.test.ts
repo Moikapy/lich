@@ -28,7 +28,7 @@ import { note_partial_messages } from "../src/agent/loop.js";
 import { GatewayBus } from "../src/gateway/bus.js";
 import type { Agent, AgentRunResult } from "../src/agent/agent.js";
 import type { Message, Usage } from "../src/providers/types.js";
-import type { GatewayReply } from "../src/gateway/types.js";
+import { open_socket, reply_text, type GatewayReply } from "../src/gateway/types.js";
 import { TMP_BASE } from "./helpers/tmp_base.js";
 
 const usage_zero: Usage = { prompt_tokens: 0, completion_tokens: 0, total_tokens: 0 };
@@ -1174,6 +1174,22 @@ describe("gateway format", () => {
   it("omits the footer when usage is missing or zero", () => {
     expect(format_agent_reply("answer", undefined, "discord")).toBe("answer");
     expect(format_agent_reply("answer", usage_zero, "discord")).toBe("answer");
+  });
+
+  it("unwraps reply_text and refuses a runtime with no WebSocket constructor", async () => {
+    expect(reply_text(undefined)).toBe("");
+    expect(reply_text("plain")).toBe("plain");
+    expect(reply_text({ text: "wrapped", failed: true })).toBe("wrapped");
+    const saved = globalThis.WebSocket;
+    // Node exposes WebSocket; adapters must fail closed when a runtime does not.
+    delete (globalThis as { WebSocket?: unknown }).WebSocket;
+    try {
+      await expect(open_socket("wss://example.invalid/gateway")).rejects.toThrow(
+        "runtime does not expose a WebSocket constructor",
+      );
+    } finally {
+      globalThis.WebSocket = saved;
+    }
   });
 });
 

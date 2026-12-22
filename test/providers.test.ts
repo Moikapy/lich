@@ -697,6 +697,38 @@ describe("anthropic provider", () => {
     expect(result.message.content).toContain("[truncated tool call omitted]");
   });
 
+  it("reads ANTHROPIC_API_KEY when the config omits api_key", async () => {
+    const saved_key = process.env["ANTHROPIC_API_KEY"];
+    process.env["ANTHROPIC_API_KEY"] = "env-claude-key";
+    try {
+      const { fetch_fn, requests } = mock_fetch(() => ({
+        status: 200,
+        body: {
+          model: "claude-test",
+          content: [{ type: "text", text: "ok" }],
+          stop_reason: "end_turn",
+          usage: { input_tokens: 1, output_tokens: 1 },
+        },
+      }));
+      const provider = new AnthropicProvider({
+        kind: "anthropic",
+        name: "claude-env",
+        model: "claude-test",
+        fetch_fn,
+      });
+      const result = await provider.chat([{ role: "user", content: "hi" }], []);
+      expect(result.message.content).toBe("ok");
+      expect(requests).toHaveLength(1);
+      expect(request_headers(requests[0] as CapturedRequest)["x-api-key"]).toBe("env-claude-key");
+    } finally {
+      if (saved_key === undefined) {
+        delete process.env["ANTHROPIC_API_KEY"];
+      } else {
+        process.env["ANTHROPIC_API_KEY"] = saved_key;
+      }
+    }
+  });
+
   it("throws auth without calling fetch when no api key is configured", async () => {
     const saved_key = process.env["ANTHROPIC_API_KEY"];
     delete process.env["ANTHROPIC_API_KEY"];
