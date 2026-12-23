@@ -380,6 +380,21 @@ describe("parse_wire_event", () => {
     expect(parse_wire_event({ type: "llm_end", turn: 1, result: {} })).toBeUndefined();
     expect(
       parse_wire_event({
+        type: "llm_end",
+        turn: 1,
+        result: { usage: { prompt_tokens: "1", completion_tokens: 1, total_tokens: 2 } },
+      }),
+    ).toBeUndefined();
+    expect(
+      parse_wire_event({
+        type: "tool_call_end",
+        turn: 1,
+        call: { id: "1", name: "shell", args: {} },
+        result: { ok: "true", output: "x" },
+      }),
+    ).toBeUndefined();
+    expect(
+      parse_wire_event({
         type: "tool_call_end",
         turn: 1,
         call: { id: "1", name: "shell", args: {} },

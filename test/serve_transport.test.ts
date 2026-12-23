@@ -170,6 +170,17 @@ describe("serve websocket transport", () => {
     });
   });
 
+  it("answers a plain HTTP GET with 404 and does not echo the boot token", async () => {
+    const server = create_serve_server({ port: 0, boot_stdout: null, token: "serve-http-token" });
+    servers.push(server);
+    const boot = await server.start();
+    const response = await fetch(`http://127.0.0.1:${boot.port}/health`);
+    expect(response.status).toBe(404);
+    const body = await response.text();
+    expect(body).toBe("");
+    expect(body).not.toContain(boot.token);
+  });
+
   it("accepts ::1 clients when bound to IPv6 loopback", async () => {
     const server = create_serve_server({ host: "::1", port: 0, boot_stdout: null });
     servers.push(server);

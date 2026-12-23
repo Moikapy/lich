@@ -6,6 +6,7 @@ import path from "node:path";
 import { afterAll, describe, expect, it } from "vitest";
 import type { AgentEventBody } from "../src/agent/events.js";
 import { create_session_recorder } from "../src/session/recorder.js";
+import { set_log_level } from "../src/util/log.js";
 import { open_session, read_session_messages, type SessionRecord } from "../src/session/store.js";
 import { TMP_BASE } from "./helpers/tmp_base.js";
 
@@ -173,6 +174,30 @@ describe("session recorder", () => {
           record.message?.role === "assistant" && record.message.content !== "real reply",
       ),
     ).toBe(false);
+  });
+
+  it("keeps seed, flush, and finish resolved when append rejects", async () => {
+    set_log_level("error");
+    try {
+      const recorder = create_session_recorder({
+        id: "broken",
+        path: "/unused/broken.jsonl",
+        append: async () => {
+          throw new Error("disk full");
+        },
+      });
+      await recorder.seed({
+        input: "hi",
+        history: [],
+        system_prompt: "sys",
+        owned: true,
+      });
+      recorder.on_event(llm_end("done"));
+      await recorder.flush();
+      await recorder.finish("final", { prompt_tokens: 1, completion_tokens: 1, total_tokens: 2 });
+    } finally {
+      set_log_level("info");
+    }
   });
 
   it("shared handle seeds history once across runs", async () => {
