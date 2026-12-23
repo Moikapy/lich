@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- HTTP tools fail immediately when the peer closes mid-response. A dropped
+  `fetch_url` / `http_request` no longer sits until the tool timeout.
 - Serve: the package ships `schemas/serve-protocol.schema.json`, a JSON Schema
   of the wire protocol generated from `src/serve/protocol.ts`, for non-TS
   clients (#144).

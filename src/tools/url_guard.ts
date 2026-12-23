@@ -180,6 +180,76 @@ function request_body(init: RequestInit | undefined): string | Uint8Array | unde
   throw new Error("blocked_url: unsupported_body");
 }
 
+/** Copy Node response headers into a Fetch Headers object. */
+function headers_from_incoming(incoming: http.IncomingMessage): Headers {
+  const headers = new Headers();
+  for (const [key, value] of Object.entries(incoming.headers)) {
+    if (typeof value === "string") {
+      headers.set(key, value);
+    } else if (Array.isArray(value) === true) {
+      for (const part of value) {
+        headers.append(key, part);
+      }
+    }
+  }
+  return headers;
+}
+
+/**
+ * Buffer one pinned response. A peer that drops mid-body emits `close`
+ * without `end`; settle that as a failure so the fetch promise cannot hang.
+ */
+function collect_incoming_response(
+  incoming: http.IncomingMessage,
+  settle_ok: (response: Response) => void,
+  settle_err: (error: unknown) => void,
+): void {
+  const chunks: Buffer[] = [];
+  let ended = false;
+  incoming.on("data", (chunk: Buffer) => {
+    chunks.push(chunk);
+  });
+  incoming.on("error", settle_err);
+  incoming.on("end", () => {
+    ended = true;
+    settle_ok(
+      new Response(Buffer.concat(chunks), {
+        status: incoming.statusCode ?? 0,
+        headers: headers_from_incoming(incoming),
+      }),
+    );
+  });
+  incoming.on("close", () => {
+    if (ended === false) {
+      settle_err(new Error("connection closed"));
+    }
+  });
+}
+
+/** Resolve or reject a pinned fetch once, even if abort and close both fire. */
+function pinned_fetch_settlers(
+  resolve: (response: Response) => void,
+  reject: (error: unknown) => void,
+): { settle_ok: (response: Response) => void; settle_err: (error: unknown) => void } {
+  let settled = false;
+  return {
+    settle_ok: (response) => {
+      if (settled === true) {
+        return;
+      }
+      settled = true;
+      resolve(response);
+    },
+    settle_err: (error) => {
+      if (settled === true) {
+        return;
+      }
+      settled = true;
+      reject(error instanceof Error ? error : new Error("aborted"));
+    },
+  };
+}
+
 /**
  * Connect with hostname kept for SNI/Host, but DNS forced to the vetted IP.
  * Does not follow redirects (caller handles Location).
@@ -190,6 +260,7 @@ function pinned_http_fetch(url: URL, ip: string, init: RequestInit): Promise<Res
   const headers = request_headers(init);
   const body = request_body(init);
   return new Promise((resolve, reject) => {
+    const { settle_ok, settle_err } = pinned_fetch_settlers(resolve, reject);
     const req = lib.request(
       {
         protocol: url.protocol,
@@ -201,40 +272,21 @@ function pinned_http_fetch(url: URL, ip: string, init: RequestInit): Promise<Res
         lookup: pinned_lookup(ip),
       },
       (incoming) => {
-        const chunks: Buffer[] = [];
-        incoming.on("data", (chunk: Buffer) => {
-          chunks.push(chunk);
-        });
-        incoming.on("end", () => {
-          const status = incoming.statusCode ?? 0;
-          const response_headers = new Headers();
-          for (const [key, value] of Object.entries(incoming.headers)) {
-            if (typeof value === "string") {
-              response_headers.set(key, value);
-            } else if (Array.isArray(value) === true) {
-              for (const part of value) {
-                response_headers.append(key, part);
-              }
-            }
-          }
-          resolve(new Response(Buffer.concat(chunks), { status, headers: response_headers }));
-        });
+        collect_incoming_response(incoming, settle_ok, settle_err);
       },
     );
-    req.on("error", reject);
+    req.on("error", settle_err);
     const signal = init.signal;
     if (signal !== undefined && signal !== null) {
-      if (signal.aborted === true) {
+      const on_abort = (): void => {
         req.destroy(new Error("aborted"));
+        settle_err(new Error("aborted"));
+      };
+      if (signal.aborted === true) {
+        on_abort();
         return;
       }
-      signal.addEventListener(
-        "abort",
-        () => {
-          req.destroy(new Error("aborted"));
-        },
-        { once: true },
-      );
+      signal.addEventListener("abort", on_abort, { once: true });
     }
     if (body !== undefined) {
       req.write(body);

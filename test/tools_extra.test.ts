@@ -1,5 +1,6 @@
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import dns from "node:dns/promises";
+import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import { mkdir, mkdtemp, readdir, rmdir, unlink, writeFile } from "node:fs/promises";
 import type { Dirent } from "node:fs";
 import path from "node:path";
@@ -267,7 +268,70 @@ describe("fetch_url", () => {
     expect(called?.[0]).toBe("https://example.com/zen");
     expect(String(called?.[0])).not.toMatch(/93\.184\.216\.34/);
   });
+
+  it("reads a complete body on the real pinned HTTP path", async () => {
+    const fetched = await with_private_http_server((_req, res) => {
+      res.writeHead(200, { "content-type": "text/plain" });
+      res.end("complete-body");
+    }, (url) => safe_fetch(url));
+    expect(fetched.status).toBe(200);
+    expect(await fetched.text()).toBe("complete-body");
+  });
+
+  it("rejects when the peer closes the socket mid-body", async () => {
+    await expect(
+      with_private_http_server((_req, res) => {
+        res.writeHead(200, { "content-type": "text/plain", "content-length": "1000" });
+        res.write("hello");
+        setTimeout(() => {
+          res.socket?.destroy();
+        }, 20);
+      }, (url) => safe_fetch(url)),
+    ).rejects.toThrow(/connection closed|aborted|socket hang up/);
+  });
 });
+
+/** Bind a loopback HTTP server, allow private URLs, and hit the real pinned path. */
+async function with_private_http_server<T>(
+  handler: (req: IncomingMessage, res: ServerResponse) => void,
+  run: (url: string) => Promise<T>,
+): Promise<T> {
+  const saved = process.env["LICH_ALLOW_PRIVATE_URLS"];
+  process.env["LICH_ALLOW_PRIVATE_URLS"] = "1";
+  reset_url_guard_fetch();
+  const server: Server = createServer(handler);
+  await new Promise<void>((resolve) => {
+    server.listen(0, "127.0.0.1", resolve);
+  });
+  const address = server.address();
+  const port = typeof address === "object" && address !== null ? address.port : 0;
+  try {
+    return await run(`http://127.0.0.1:${port}/body`);
+  } finally {
+    await close_http_server(server);
+    restore_private_url_env(saved);
+  }
+}
+
+function close_http_server(server: Server): Promise<void> {
+  return new Promise((resolve, reject) => {
+    server.close((error) => {
+      if (error) {
+        reject(error);
+        return;
+      }
+      resolve();
+    });
+  });
+}
+
+function restore_private_url_env(saved: string | undefined): void {
+  if (saved === undefined) {
+    delete process.env["LICH_ALLOW_PRIVATE_URLS"];
+    return;
+  }
+  process.env["LICH_ALLOW_PRIVATE_URLS"] = saved;
+}
 
 describe("web_search", () => {
   it("parses results, unwraps ddg redirects, and decodes entities", async () => {
