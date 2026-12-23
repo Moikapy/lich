@@ -170,6 +170,23 @@ describe("fetch_url", () => {
     expect(file_scheme.error?.startsWith("invalid_url")).toBe(true);
   });
 
+  it("rejects data and javascript urls before fetch", async () => {
+    const fetch_mock = vi.fn(async () => fake_response("DATA_URL_SECRET"));
+    stub_fetch(fetch_mock);
+    for (const url of ["data:text/plain,DATA_URL_SECRET", "javascript:alert(1)"]) {
+      const fetched = await executor.execute("fetch_url", { url });
+      expect(fetched.ok, url).toBe(false);
+      expect(fetched.output, url).toBe("");
+      expect(fetched.error?.startsWith("invalid_url"), url).toBe(true);
+      expect(fetched.error?.includes("DATA_URL_SECRET"), url).toBe(false);
+      const posted = await executor.execute("http_request", { url });
+      expect(posted.ok, url).toBe(false);
+      expect(posted.output, url).toBe("");
+      expect(posted.error?.startsWith("invalid_url"), url).toBe(true);
+    }
+    expect(fetch_mock).not.toHaveBeenCalled();
+  });
+
   it("converts fetch failures into ok:false with a message", async () => {
     stub_fetch(vi.fn(async () => {
       throw new Error("connect ECONNREFUSED 93.184.216.34:1");

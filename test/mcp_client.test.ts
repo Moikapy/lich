@@ -478,6 +478,20 @@ describe("mcp tool disablement", () => {
       providers,
       mcp_servers: { "redot-mcp": { command: "redot", args: redot_args("/game") } },
     })).toThrow(/snake_case/);
+    for (const name of ["Lab", "_lab", "1lab"]) {
+      expect(() =>
+        parse_agent_config({
+          providers,
+          mcp_servers: { [name]: { command: "tool" } },
+        }),
+      ).toThrow(/snake_case/);
+    }
+    expect(
+      parse_agent_config({
+        providers,
+        mcp_servers: { lab_1: { command: "tool" } },
+      }).mcp_servers?.lab_1,
+    ).toEqual({ enabled: false, command: "tool", args: [] });
     const config = parse_agent_config({
       providers,
       mcp_servers: { loop: { url: "http://localhost:9/mcp" } },

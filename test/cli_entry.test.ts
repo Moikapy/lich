@@ -6,7 +6,7 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSyn
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { afterEach, describe, expect, it } from "vitest";
-import { is_cli_entry } from "../src/cli.js";
+import { is_cli_entry, run_cli } from "../src/cli.js";
 import { LICH_VERSION } from "../src/index.js";
 import { TMP_BASE } from "./helpers/tmp_base.js";
 
@@ -104,5 +104,20 @@ describe("LICH_VERSION", () => {
   it("matches package.json so update does not reinstall a stale constant", () => {
     const pkg = JSON.parse(readFileSync("package.json", "utf8")) as { version: string };
     expect(LICH_VERSION).toBe(pkg.version);
+  });
+
+  it("prints the package version for --version and does not start a session", async () => {
+    const chunks: string[] = [];
+    const original = process.stdout.write.bind(process.stdout);
+    process.stdout.write = ((chunk: string | Uint8Array): boolean => {
+      chunks.push(typeof chunk === "string" ? chunk : Buffer.from(chunk).toString("utf8"));
+      return true;
+    }) as typeof process.stdout.write;
+    try {
+      expect(await run_cli(["--version"])).toBe(0);
+    } finally {
+      process.stdout.write = original;
+    }
+    expect(chunks.join("")).toBe(`${LICH_VERSION}\n`);
   });
 });

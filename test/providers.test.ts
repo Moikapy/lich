@@ -292,6 +292,18 @@ describe("openai compat provider", () => {
     expect((too_large_failure as ProviderError).kind).toBe("overflow");
   });
 
+  it("rejects a success choice that has no message", async () => {
+    const { fetch_fn } = mock_fetch(() => ({
+      status: 200,
+      body: { choices: [{ finish_reason: "stop" }] },
+    }));
+    const provider = new OpenAICompatProvider(openai_config({ fetch_fn }));
+    const failure = await provider.chat([{ role: "user", content: "go" }], []).catch((error: unknown) => error);
+    expect(failure).toBeInstanceOf(ProviderError);
+    expect((failure as ProviderError).kind).toBe("bad_request");
+    expect((failure as ProviderError).message).toBe("provider returned a success response without choices");
+  });
+
   it("defaults usage to zeros and unknown finish reasons", async () => {
     const { fetch_fn } = mock_fetch(() => ({
       status: 200,
