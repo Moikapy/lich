@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- File tools refuse hard links to `.lich/config.json` and files under
+  `.lich/profiles/`, not only their real paths.
 - `fetch_url` and `http_request` stream the response body. A huge or unfinished
   body no longer fills memory, and a peer that drops mid-body fails the call at
   once instead of hanging until the tool timeout.

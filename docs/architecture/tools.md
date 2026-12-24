@@ -172,9 +172,11 @@ with the executor's cancellation via `AbortSignal.any`), and `clamp_int_arg`
 `grep_files` also runs `assert_file_tool_access` on every candidate path
 (the same deny list as `read_file`/`write_file`/`edit_file`): a direct
 grep of `.lich/config.json` fails with `forbidden_path:
-.lich/config.json`. During the walk, symbolic links are skipped on the
-same branch as `SKIP_DIRS`, so symlink entries are neither followed nor
-searched.
+.lich/config.json`. A hardlink that shares an inode with
+`.lich/config.json` or a file under `.lich/profiles/` is refused the same
+way, even when the requested path is an ordinary name. During the walk,
+symbolic links are skipped on the same branch as `SKIP_DIRS`, so symlink
+entries are neither followed nor searched.
 
 ### HTTP tools and `safe_fetch` - pinned outbound requests
 
