@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- `lich serve` stays up when a client sends a WebSocket frame over the 1 MiB
+  cap. That socket is closed and the error logged; other sessions keep running.
 - Context compression that returns an empty or blank summary no longer drops
   older turns. The run keeps its history and backs off, the same as when the
   summarizer call fails.
