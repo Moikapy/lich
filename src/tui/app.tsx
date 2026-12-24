@@ -14,7 +14,7 @@ import type { SessionHandle } from "../session/store.js";
 import { LICH_VERSION } from "../index.js";
 import type { ThemeSpec } from "../util/lore.js";
 import { readdir, stat } from "node:fs/promises";
-import { load_resume_view } from "./load_resume.js";
+import { load_resume_view, open_tui_resume_fork } from "./load_resume.js";
 import {
   apply_event,
   apply_run_result,
@@ -58,6 +58,7 @@ interface AgentRunControls {
   readonly start_message_run: (text: string) => void;
   readonly cancel_run: () => void;
   readonly set_history: SetHistory;
+  readonly adopt_session: (handle: SessionHandle) => void;
 }
 
 /**
@@ -139,7 +140,12 @@ function use_agent_run(
   session: SessionHandle | undefined,
 ): AgentRunControls {
   const history_ref = useRef<readonly Message[]>(initial_history ?? []);
+  const session_ref = useRef<SessionHandle | undefined>(session);
   const controller_ref = useRef<AbortController | undefined>(undefined);
+
+  const adopt_session = useCallback((handle: SessionHandle): void => {
+    session_ref.current = handle;
+  }, []);
 
   const set_history = useCallback<SetHistory>((messages: readonly Message[]): void => {
     history_ref.current = messages;
@@ -166,7 +172,7 @@ function use_agent_run(
           set_blocks((current) => [...current, ...added].slice(-HISTORY_CAP));
         }
       };
-      void run_agent_turn(agent, history_ref.current, text, on_event, finish_run, controller.signal, session)
+      void run_agent_turn(agent, history_ref.current, text, on_event, finish_run, controller.signal, session_ref.current)
         .catch((error: unknown) => {
           const kept = history_after_run_error(error);
           if (kept !== undefined) {
@@ -181,7 +187,7 @@ function use_agent_run(
           }
         });
     },
-    [agent, add_blocks, finish_run, session, set_blocks, set_state, theme],
+    [agent, add_blocks, finish_run, set_blocks, set_state, theme],
   );
 
   const cancel_run = useCallback((): void => {
@@ -190,7 +196,7 @@ function use_agent_run(
 
   useEffect(() => () => controller_ref.current?.abort(), []);
 
-  return { start_message_run, cancel_run, set_history };
+  return { start_message_run, cancel_run, set_history, adopt_session };
 }
 
 /** Slash-command dispatch: pure client-side actions, never hits the agent. */
@@ -200,6 +206,7 @@ function use_slash_commands(
   add_blocks: AddBlocks,
   set_blocks: SetBlocks,
   set_history: SetHistory,
+  adopt_session: (handle: SessionHandle) => void,
   set_resume_line: Dispatch<SetStateAction<string | undefined>>,
   begin_resume_load: () => void,
   end_resume_load: () => void,
@@ -228,9 +235,15 @@ function use_slash_commands(
         }
         begin_resume_load();
         void load_resume_view(agent.config.session_dir, parsed.args, theme)
-          .then((result) => {
+          .then(async (result) => {
             if (result.ok === false) {
               add_blocks([result.block]);
+              return;
+            }
+            try {
+              adopt_session(await open_tui_resume_fork(agent.config.session_dir));
+            } catch (error) {
+              add_blocks([error_notice_block(run_error_text(error))]);
               return;
             }
             set_history(result.messages);
@@ -250,6 +263,7 @@ function use_slash_commands(
       begin_resume_load,
       end_resume_load,
       set_blocks,
+      adopt_session,
       set_history,
       set_resume_line,
       theme,
@@ -310,7 +324,7 @@ export function TuiApp({ agent, theme, session, initial_history, resumed_id }: T
     set_blocks((current) => [...current, ...added].slice(-HISTORY_CAP));
   }, []);
 
-  const { start_message_run, cancel_run, set_history } = use_agent_run(
+  const { start_message_run, cancel_run, set_history, adopt_session } = use_agent_run(
     agent,
     theme,
     add_blocks,
@@ -325,6 +339,7 @@ export function TuiApp({ agent, theme, session, initial_history, resumed_id }: T
     add_blocks,
     set_blocks,
     set_history,
+    adopt_session,
     set_resume_line,
     begin_resume_load,
     end_resume_load,
