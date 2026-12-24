@@ -212,6 +212,37 @@ describe("openai compat provider", () => {
     expect(new Set(ids).size).toBe(3);
   });
 
+  it("keeps a tool call whose function or name is missing and defaults its args", async () => {
+    const { fetch_fn } = mock_fetch(() => ({
+      status: 200,
+      body: {
+        choices: [
+          {
+            message: {
+              role: "assistant",
+              content: "",
+              tool_calls: [
+                { id: "c1", type: "function" },
+                { id: "c2", type: "function", function: {} },
+                { id: "c3", type: "function", function: { name: "", arguments: "{}" } },
+                { id: "c4", type: "function", function: { name: "list_dir" } },
+              ],
+            },
+            finish_reason: "tool_calls",
+          },
+        ],
+      },
+    }));
+    const provider = new OpenAICompatProvider(openai_config({ fetch_fn }));
+    const result = await provider.chat([{ role: "user", content: "go" }], [SAMPLE_TOOL]);
+    expect(result.message.tool_calls).toEqual([
+      { id: "c1", name: "", args: {} },
+      { id: "c2", name: "", args: {} },
+      { id: "c3", name: "", args: {} },
+      { id: "c4", name: "list_dir", args: {} },
+    ]);
+  });
+
   it("omits executable tool calls and appends a note when arguments do not parse", async () => {
     const { fetch_fn } = mock_fetch(() => ({
       status: 200,
@@ -564,6 +595,25 @@ describe("anthropic provider", () => {
     const result = await provider.chat([{ role: "user", content: "go" }], [SAMPLE_TOOL]);
     expect(result.message.tool_calls).toBeUndefined();
     expect(result.message.content).toContain("[unparseable tool arguments]");
+  });
+
+  it("keeps a tool_use whose id or name is missing", async () => {
+    const { fetch_fn } = mock_fetch(() => ({
+      status: 200,
+      body: {
+        content: [
+          { type: "tool_use", name: "list_dir", input: { path: "." } },
+          { type: "tool_use", id: "tu", input: { path: "/x" } },
+        ],
+        stop_reason: "tool_use",
+      },
+    }));
+    const provider = new AnthropicProvider(anthropic_config({ fetch_fn }));
+    const result = await provider.chat([{ role: "user", content: "go" }], [SAMPLE_TOOL]);
+    expect(result.message.tool_calls).toEqual([
+      { id: "", name: "list_dir", args: { path: "." } },
+      { id: "tu", name: "", args: { path: "/x" } },
+    ]);
   });
 
   it("defaults max_tokens to 16384 and omits temperature unless send_temperature", async () => {
