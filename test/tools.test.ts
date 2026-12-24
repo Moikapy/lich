@@ -1,8 +1,9 @@
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { linkSync, symlinkSync } from "node:fs";
+import { chmodSync, linkSync, statSync, symlinkSync } from "node:fs";
 import { mkdir, mkdtemp, readFile, readdir, unlink, rmdir, writeFile } from "node:fs/promises";
 import type { Dirent } from "node:fs";
 import path from "node:path";
+import { write_text_atomic } from "../src/tools/atomic_write.js";
 import {
   clamp_output,
   optional_boolean_arg,
@@ -343,6 +344,57 @@ describe("read/write/edit", () => {
     const not_unique = await executor.execute("edit_file", { path: "edit/one.txt", old_string: "aaa", new_string: "q" });
     expect(not_unique.ok).toBe(false);
     expect(not_unique.error?.includes("old_string_not_unique (2 occurrences)")).toBe(true);
+  });
+
+  it("write_file and edit_file replace by rename so the old inode keeps its bytes", async () => {
+    const registry = new ToolRegistry();
+    register_builtin_tools(registry);
+    const executor = make_executor(registry);
+    await executor.execute("write_file", { path: "atomic/note.txt", content: "original\n" });
+    const file = path.join(tmp_root, "atomic/note.txt");
+    chmodSync(file, 0o600);
+    const old_inode = path.join(tmp_root, "atomic/old-inode.txt");
+    linkSync(file, old_inode);
+
+    const overwritten = await executor.execute("write_file", { path: "atomic/note.txt", content: "replaced\n" });
+    expect(overwritten.ok).toBe(true);
+    expect(await read_temp(tmp_root, "atomic/note.txt")).toBe("replaced\n");
+    expect(await read_temp(tmp_root, "atomic/old-inode.txt")).toBe("original\n");
+    expect(statSync(file).mode & 0o777).toBe(0o600);
+
+    const edited_inode = path.join(tmp_root, "atomic/edited-inode.txt");
+    linkSync(file, edited_inode);
+    const edited = await executor.execute("edit_file", {
+      path: "atomic/note.txt",
+      old_string: "replaced",
+      new_string: "edited",
+    });
+    expect(edited.ok).toBe(true);
+    expect(await read_temp(tmp_root, "atomic/note.txt")).toBe("edited\n");
+    expect(await read_temp(tmp_root, "atomic/edited-inode.txt")).toBe("replaced\n");
+    expect(statSync(file).mode & 0o777).toBe(0o600);
+    const names = await readdir(path.join(tmp_root, "atomic"));
+    expect(names.filter((name) => name.endsWith(".tmp"))).toEqual([]);
+  });
+
+  it("write_text_atomic keeps the old bytes and leaves no temp when the replace fails", async () => {
+    const dir = path.join(tmp_root, "atomic-fail");
+    await mkdir(path.join(dir, "taken"), { recursive: true });
+    await writeFile(path.join(dir, "taken", "keep.txt"), "keep\n");
+    // rename() onto a non-empty directory fails after the temp file was written.
+    await expect(write_text_atomic(path.join(dir, "taken"), "new\n")).rejects.toThrow();
+    expect(await readFile(path.join(dir, "taken", "keep.txt"), "utf8")).toBe("keep\n");
+    expect(await readdir(dir)).toEqual(["taken"]);
+  });
+
+  it("write_file accepts a name at the filesystem length limit", async () => {
+    const registry = new ToolRegistry();
+    register_builtin_tools(registry);
+    const executor = make_executor(registry);
+    const name = `${"n".repeat(251)}.txt`;
+    const result = await executor.execute("write_file", { path: name, content: "long\n" });
+    expect(result.ok).toBe(true);
+    expect(await read_temp(tmp_root, name)).toBe("long\n");
   });
 
   it("edit_file replace_all replaces every occurrence", async () => {

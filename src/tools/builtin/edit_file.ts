@@ -1,5 +1,6 @@
-import { readFile, writeFile } from "node:fs/promises";
+import { readFile } from "node:fs/promises";
 import type { JsonSchemaObject } from "../../util/json_schema.js";
+import { write_text_atomic } from "../atomic_write.js";
 import {
   assert_file_tool_access,
   capture_errors,
@@ -59,7 +60,7 @@ async function apply_edit(
     throw new Error(`old_string_not_unique (${occurrences} occurrences)`);
   }
   const updated = replacement_for(content, old_string, new_string, replace_all);
-  await writeFile(file_path, updated, "utf8");
+  await write_text_atomic(file_path, updated);
   const replaced = replace_all === true ? occurrences : 1;
   return { output: `edited ${target} (replaced ${replaced} occurrence(s))`, replaced };
 }

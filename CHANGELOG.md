@@ -29,6 +29,9 @@
   only by case from the login Twitch puts on the PRIVMSG. A case-sensitive
   compare treated that echo as a viewer, so a channel allowlist answered it
   again and the bot replied to itself without stopping.
+- `edit_file` and `write_file` replace a file by renaming a finished temp file
+  over it. A write that fails after opening the destination no longer truncates
+  the previous contents.
 - Serve: the package ships `schemas/serve-protocol.schema.json`, a JSON Schema
   of the wire protocol generated from `src/serve/protocol.ts`, for non-TS
   clients (#144).
