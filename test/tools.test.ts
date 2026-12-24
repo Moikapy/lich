@@ -5,6 +5,7 @@ import type { Dirent } from "node:fs";
 import path from "node:path";
 import { write_text_atomic } from "../src/tools/atomic_write.js";
 import {
+  assert_file_tool_access,
   clamp_output,
   optional_boolean_arg,
   optional_number_arg,
@@ -392,6 +393,17 @@ describe("read/write/edit", () => {
     await writeFile(file, "old\n", { mode: 0o444 });
     await expect(write_text_atomic(file, "new\n")).rejects.toThrow(/EACCES/);
     expect(await readFile(file, "utf8")).toBe("old\n");
+  });
+
+  it("refuses a hard link to the target of a symlinked config", async () => {
+    const work_dir = await mkdtemp(path.join(tmp_root, "linked-config-"));
+    await mkdir(path.join(work_dir, ".lich"));
+    await writeFile(path.join(work_dir, "real.json"), "secret\n");
+    symlinkSync(path.join(work_dir, "real.json"), path.join(work_dir, ".lich", "config.json"));
+    linkSync(path.join(work_dir, "real.json"), path.join(work_dir, "alias.json"));
+    expect(() => assert_file_tool_access(work_dir, path.join(work_dir, "alias.json"), "read")).toThrow(
+      "forbidden_path: .lich/config.json",
+    );
   });
 
   it("write_file accepts a name at the filesystem length limit", async () => {

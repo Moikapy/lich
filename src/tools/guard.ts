@@ -98,9 +98,10 @@ export function assert_file_tool_access(work_dir: string, resolved: string, mode
   deny_hardlinked_secret(base, resolved);
 }
 
-function lstat_regular(target: string): fs.Stats | undefined {
+/** Follows symlinks, so a symlinked identity file is compared by its real inode. */
+function stat_regular(target: string): fs.Stats | undefined {
   try {
-    const info = fs.lstatSync(target);
+    const info = fs.statSync(target);
     return info.isFile() === true ? info : undefined;
   } catch (err) {
     if (is_enoent(err) === true) {
@@ -129,12 +130,12 @@ function profile_files(base: string): string[] {
  * alias can never change the original.
  */
 function deny_hardlinked_secret(base: string, resolved: string): void {
-  const info = lstat_regular(resolved);
+  const info = stat_regular(resolved);
   if (info === undefined || info.nlink <= 1) {
     return;
   }
   const same_file = (target: string): boolean => {
-    const other = lstat_regular(target);
+    const other = stat_regular(target);
     return other !== undefined && other.dev === info.dev && other.ino === info.ino;
   };
   if (same_file(path.join(base, ".lich", "config.json")) === true) {
