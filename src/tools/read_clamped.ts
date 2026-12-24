@@ -50,9 +50,11 @@ async function read_stream(
     bytes_read += take.byteLength;
     if (value.byteLength > room) {
       truncated = true;
-      await reader.cancel().catch(() => undefined);
-      break;
     }
+  }
+  // Also at an exact fit: a peer that keeps the socket open would hold it.
+  if (bytes_read >= max_bytes) {
+    await reader.cancel().catch(() => undefined);
   }
   return { text: Buffer.concat(chunks).toString("utf8"), bytes_read, truncated };
 }

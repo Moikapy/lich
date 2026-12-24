@@ -276,7 +276,7 @@ function parse_assistant_message(
   for (const raw_call of raw_calls) {
     const raw_arguments = raw_call.function?.arguments ?? "";
     const parsed_arguments =
-      raw_arguments.length === 0 ? {} : safe_json_parse<Record<string, unknown>>(raw_arguments);
+      raw_arguments === "" ? {} : safe_json_parse<Record<string, unknown>>(raw_arguments);
     if (is_record(parsed_arguments) === true) {
       tool_calls.push({
         id: typeof raw_call.id === "string" && raw_call.id.length > 0 ? raw_call.id : next_tool_call_id(),

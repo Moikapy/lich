@@ -1,9 +1,11 @@
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { symlinkSync } from "node:fs";
+import { chmodSync, linkSync, statSync, symlinkSync } from "node:fs";
 import { mkdir, mkdtemp, readFile, readdir, unlink, rmdir, writeFile } from "node:fs/promises";
 import type { Dirent } from "node:fs";
 import path from "node:path";
+import { write_text_atomic } from "../src/tools/atomic_write.js";
 import {
+  assert_file_tool_access,
   clamp_output,
   optional_boolean_arg,
   optional_number_arg,
@@ -345,6 +347,75 @@ describe("read/write/edit", () => {
     expect(not_unique.error?.includes("old_string_not_unique (2 occurrences)")).toBe(true);
   });
 
+  it("write_file and edit_file replace by rename so the old inode keeps its bytes", async () => {
+    const registry = new ToolRegistry();
+    register_builtin_tools(registry);
+    const executor = make_executor(registry);
+    await executor.execute("write_file", { path: "atomic/note.txt", content: "original\n" });
+    const file = path.join(tmp_root, "atomic/note.txt");
+    chmodSync(file, 0o600);
+    const old_inode = path.join(tmp_root, "atomic/old-inode.txt");
+    linkSync(file, old_inode);
+
+    const overwritten = await executor.execute("write_file", { path: "atomic/note.txt", content: "replaced\n" });
+    expect(overwritten.ok).toBe(true);
+    expect(await read_temp(tmp_root, "atomic/note.txt")).toBe("replaced\n");
+    expect(await read_temp(tmp_root, "atomic/old-inode.txt")).toBe("original\n");
+    expect(statSync(file).mode & 0o777).toBe(0o600);
+
+    const edited_inode = path.join(tmp_root, "atomic/edited-inode.txt");
+    linkSync(file, edited_inode);
+    const edited = await executor.execute("edit_file", {
+      path: "atomic/note.txt",
+      old_string: "replaced",
+      new_string: "edited",
+    });
+    expect(edited.ok).toBe(true);
+    expect(await read_temp(tmp_root, "atomic/note.txt")).toBe("edited\n");
+    expect(await read_temp(tmp_root, "atomic/edited-inode.txt")).toBe("replaced\n");
+    expect(statSync(file).mode & 0o777).toBe(0o600);
+    const names = await readdir(path.join(tmp_root, "atomic"));
+    expect(names.filter((name) => name.endsWith(".tmp"))).toEqual([]);
+  });
+
+  it("write_text_atomic keeps the old bytes and leaves no temp when the replace fails", async () => {
+    const dir = path.join(tmp_root, "atomic-fail");
+    await mkdir(path.join(dir, "taken"), { recursive: true });
+    await writeFile(path.join(dir, "taken", "keep.txt"), "keep\n");
+    // rename() onto a non-empty directory fails after the temp file was written.
+    await expect(write_text_atomic(path.join(dir, "taken"), "new\n")).rejects.toThrow();
+    expect(await readFile(path.join(dir, "taken", "keep.txt"), "utf8")).toBe("keep\n");
+    expect(await readdir(dir)).toEqual(["taken"]);
+  });
+
+  it.skipIf(process.getuid?.() === 0)("write_text_atomic refuses a read-only file", async () => {
+    const file = path.join(tmp_root, "read-only.txt");
+    await writeFile(file, "old\n", { mode: 0o444 });
+    await expect(write_text_atomic(file, "new\n")).rejects.toThrow(/EACCES/);
+    expect(await readFile(file, "utf8")).toBe("old\n");
+  });
+
+  it("refuses a hard link to the target of a symlinked config", async () => {
+    const work_dir = await mkdtemp(path.join(tmp_root, "linked-config-"));
+    await mkdir(path.join(work_dir, ".lich"));
+    await writeFile(path.join(work_dir, "real.json"), "secret\n");
+    symlinkSync(path.join(work_dir, "real.json"), path.join(work_dir, ".lich", "config.json"));
+    linkSync(path.join(work_dir, "real.json"), path.join(work_dir, "alias.json"));
+    expect(() => assert_file_tool_access(work_dir, path.join(work_dir, "alias.json"), "read")).toThrow(
+      "forbidden_path: .lich/config.json",
+    );
+  });
+
+  it("write_file accepts a name at the filesystem length limit", async () => {
+    const registry = new ToolRegistry();
+    register_builtin_tools(registry);
+    const executor = make_executor(registry);
+    const name = `${"n".repeat(251)}.txt`;
+    const result = await executor.execute("write_file", { path: name, content: "long\n" });
+    expect(result.ok).toBe(true);
+    expect(await read_temp(tmp_root, name)).toBe("long\n");
+  });
+
   it("edit_file replace_all replaces every occurrence", async () => {
     const registry = new ToolRegistry();
     register_builtin_tools(registry);
@@ -555,6 +626,50 @@ describe("symlink confinement", () => {
     expect(grepped.error).not.toContain("sk-alias-secret");
     expect(await read_temp(tmp_root, ".lich/config.json")).toContain("sk-alias-secret");
     expect(await read_temp(tmp_root, ".lich/profiles/coder.md")).toBe("secret-soul\n");
+  });
+
+  it("denies hardlinks that share inodes with .lich identity files", async () => {
+    await write_temp(tmp_root, ".lich/config.json", '{"api_key":"sk-hardlink-secret"}\n');
+    await write_temp(tmp_root, ".lich/profiles/coder.md", "hardlink-soul\n");
+    await write_temp(tmp_root, ".env", "TOKEN=hardlink-env\n");
+    await write_temp(tmp_root, "plain.txt", "plain-ok\n");
+    linkSync(path.join(tmp_root, ".lich", "config.json"), path.join(tmp_root, "notes.json"));
+    linkSync(path.join(tmp_root, ".lich", "profiles", "coder.md"), path.join(tmp_root, "soul_hard.md"));
+    linkSync(path.join(tmp_root, ".env"), path.join(tmp_root, "env_alias"));
+    const registry = new ToolRegistry();
+    register_builtin_tools(registry);
+    const executor = make_executor(registry);
+    const config_read = await executor.execute("read_file", { path: "notes.json" });
+    expect(config_read.ok).toBe(false);
+    expect(config_read.output).toBe("");
+    expect(config_read.error?.startsWith("forbidden_path: .lich/config.json")).toBe(true);
+    expect(config_read.error).not.toContain("sk-hardlink-secret");
+    const config_write = await executor.execute("write_file", { path: "notes.json", content: "pwned\n" });
+    expect(config_write.ok).toBe(false);
+    expect(config_write.error?.startsWith("forbidden_path: .lich/config.json")).toBe(true);
+    const grepped = await executor.execute("grep_files", { pattern: "api_key", path: "notes.json" });
+    expect(grepped.ok).toBe(false);
+    expect(grepped.output).toBe("");
+    expect(grepped.error?.startsWith("forbidden_path: .lich/config.json")).toBe(true);
+    expect(grepped.error).not.toContain("sk-hardlink-secret");
+    const soul_read = await executor.execute("read_file", { path: "soul_hard.md" });
+    expect(soul_read.ok).toBe(false);
+    expect(soul_read.error?.startsWith("forbidden_path: .lich/profiles")).toBe(true);
+    expect(soul_read.error).not.toContain("hardlink-soul");
+    const soul_write = await executor.execute("write_file", { path: "soul_hard.md", content: "pwned\n" });
+    expect(soul_write.ok).toBe(false);
+    expect(soul_write.error?.startsWith("forbidden_path: .lich/profiles")).toBe(true);
+    expect(await read_temp(tmp_root, ".lich/config.json")).toContain("sk-hardlink-secret");
+    expect(await read_temp(tmp_root, ".lich/profiles/coder.md")).toBe("hardlink-soul\n");
+    const plain = await executor.execute("read_file", { path: "plain.txt" });
+    expect(plain.ok).toBe(true);
+    expect(plain.output).toBe("plain-ok\n");
+    const env_write = await executor.execute("write_file", { path: "env_alias", content: "TOKEN=pwned\n" });
+    // The write replaces the alias name; the real .env keeps its bytes.
+    expect(env_write.ok).toBe(true);
+    expect(await read_temp(tmp_root, ".env")).toBe("TOKEN=hardlink-env\n");
+    const skill = await executor.execute("write_file", { path: ".lich/skills/hardlink-ok.md", content: "# ok\n" });
+    expect(skill.ok).toBe(true);
   });
 });
 

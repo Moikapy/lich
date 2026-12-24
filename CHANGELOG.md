@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- File tools refuse hard links to `.lich/config.json` and files under
+  `.lich/profiles/`, not only their real paths.
+- `fetch_url` and `http_request` stream the response body. A huge or unfinished
+  body no longer fills memory, and a peer that drops mid-body fails the call at
+  once instead of hanging until the tool timeout.
+- A 204, 205 or 304 reply, or a status outside 200-599, no longer crashes the
+  process.
 - Gatekeeper `git_commit` refuses `.lich/config.json`, `.lich/profiles/`,
   symlinks to them or to secret files, and any file with more than one hard
   link (another name of it may be a secret).
@@ -32,6 +39,19 @@
   only by case from the login Twitch puts on the PRIVMSG. A case-sensitive
   compare treated that echo as a viewer, so a channel allowlist answered it
   again and the bot replied to itself without stopping.
+- HTTP tools reject NAT64 (`64:ff9b::/96`, `64:ff9b:1::/48`), 6to4 (`2002::/16`),
+  and IPv4-translated (`::ffff:0:0:0/96`) addresses when the embedded IPv4 is
+  private, loopback, or link-local. `http://[64:ff9b::a9fe:a9fe]/` no longer
+  passes the SSRF guard on a NAT64 network.
+- HTTP tools drop credential headers (`Authorization`, `Cookie`, API keys) when
+  a redirect leaves the request origin, so a 302 cannot forward a bearer token
+  to another host. Same-origin redirects still send them.
+- Providers: a tool call whose arguments are a JSON array, or any other
+  non-object, is omitted instead of being run. OpenAI-compatible, Anthropic,
+  and Ollama clients share this check.
+- `edit_file` and `write_file` replace a file by renaming a finished temp file
+  over it. A write that fails after opening the destination no longer truncates
+  the previous contents.
 - Serve: the package ships `schemas/serve-protocol.schema.json`, a JSON Schema
   of the wire protocol generated from `src/serve/protocol.ts`, for non-TS
   clients (#144).

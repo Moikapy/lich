@@ -70,7 +70,8 @@ function reject_symlink_leaf(resolved: string, target: string, base_dir: string)
 /**
  * Deny `.lich/config.json` and `.lich/profiles/` to file tools (with work_dir =
  * home these are the global identity files); allow `.lich/` writes only under
- * `skills/` and `plugins/`; deny `.env*` basenames on writes.
+ * `skills/` and `plugins/`; deny `.env*` basenames on writes. Hard links to the
+ * identity files are refused by inode, not by the requested path string.
  */
 export function assert_file_tool_access(work_dir: string, resolved: string, mode: "read" | "write"): void {
   const base = fs.realpathSync(path.resolve(work_dir));
@@ -93,6 +94,55 @@ export function assert_file_tool_access(work_dir: string, resolved: string, mode
     if (leaf === ".env" || leaf.startsWith(".env.")) {
       throw new Error("forbidden_path: .env*");
     }
+  }
+  deny_hardlinked_secret(base, resolved);
+}
+
+/** Follows symlinks, so a symlinked identity file is compared by its real inode. */
+function stat_regular(target: string): fs.Stats | undefined {
+  try {
+    const info = fs.statSync(target);
+    return info.isFile() === true ? info : undefined;
+  } catch (err) {
+    if (is_enoent(err) === true) {
+      return undefined;
+    }
+    throw err;
+  }
+}
+
+/** Everything under `.lich/profiles`; empty when the folder is absent. */
+function profile_files(base: string): string[] {
+  const root = path.join(base, ".lich", "profiles");
+  try {
+    return fs.readdirSync(root, { recursive: true, encoding: "utf8" }).map((name) => path.join(root, name));
+  } catch (err) {
+    if (is_enoent(err) === true) {
+      return [];
+    }
+    throw err;
+  }
+}
+
+/**
+ * Refuse another hard link of an identity file. `.env*` needs no such check:
+ * reads are allowed, and writes replace the name (`write_text_atomic`), so an
+ * alias can never change the original.
+ */
+function deny_hardlinked_secret(base: string, resolved: string): void {
+  const info = stat_regular(resolved);
+  if (info === undefined || info.nlink <= 1) {
+    return;
+  }
+  const same_file = (target: string): boolean => {
+    const other = stat_regular(target);
+    return other !== undefined && other.dev === info.dev && other.ino === info.ino;
+  };
+  if (same_file(path.join(base, ".lich", "config.json")) === true) {
+    throw new Error("forbidden_path: .lich/config.json");
+  }
+  if (profile_files(base).some(same_file) === true) {
+    throw new Error("forbidden_path: .lich/profiles");
   }
 }
 
