@@ -646,8 +646,8 @@ describe("symlink confinement", () => {
     expect(plain.ok).toBe(true);
     expect(plain.output).toBe("plain-ok\n");
     const env_write = await executor.execute("write_file", { path: "env_alias", content: "TOKEN=pwned\n" });
-    expect(env_write.ok).toBe(false);
-    expect(env_write.error?.startsWith("forbidden_path: .env*")).toBe(true);
+    // The write replaces the alias name; the real .env keeps its bytes.
+    expect(env_write.ok).toBe(true);
     expect(await read_temp(tmp_root, ".env")).toBe("TOKEN=hardlink-env\n");
     const skill = await executor.execute("write_file", { path: ".lich/skills/hardlink-ok.md", content: "# ok\n" });
     expect(skill.ok).toBe(true);

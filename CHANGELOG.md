@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- File tools refuse hard links to `.lich/config.json` and files under
+  `.lich/profiles/`, not only their real paths.
 - `lich serve` stays up when a client sends a WebSocket frame over the 1 MiB
   cap. That socket is closed and the error logged; other sessions keep running.
 - Context compression that returns an empty or blank summary no longer drops
