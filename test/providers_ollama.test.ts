@@ -296,6 +296,32 @@ describe("ollama provider", () => {
     expect(result.message.content).toContain("[unparseable tool arguments]");
   });
 
+  it("keeps a tool call whose function name is missing or empty", async () => {
+    const { fetch_fn } = mock_fetch(() => ({
+      status: 200,
+      body: ok_body({
+        message: {
+          role: "assistant",
+          content: "",
+          tool_calls: [
+            { function: { arguments: { path: "." } } },
+            { function: { name: "", arguments: { path: "/x" } } },
+          ],
+        },
+      }),
+    }));
+    const provider = new OllamaProvider(ollama_config({ fetch_fn }));
+    const result = await provider.chat([{ role: "user", content: "go" }], [SAMPLE_TOOL]);
+    expect(result.message.tool_calls).toHaveLength(2);
+    expect(result.message.tool_calls?.[0]?.name).toBe("");
+    expect(result.message.tool_calls?.[0]?.args).toEqual({ path: "." });
+    expect(result.message.tool_calls?.[1]?.name).toBe("");
+    expect(result.message.tool_calls?.[1]?.args).toEqual({ path: "/x" });
+    expect(result.message.tool_calls?.[0]?.id).toMatch(/^ollama_/);
+    expect(result.message.tool_calls?.[1]?.id).toMatch(/^ollama_/);
+    expect(result.message.tool_calls?.[0]?.id).not.toBe(result.message.tool_calls?.[1]?.id);
+  });
+
   it("sends num_ctx from provider config in options", async () => {
     const { fetch_fn, requests } = mock_fetch(() => ({ status: 200, body: ok_body() }));
     const provider = new OllamaProvider(ollama_config({ fetch_fn, num_ctx: 100000 }));

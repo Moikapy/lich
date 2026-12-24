@@ -198,6 +198,9 @@ describe("mcp refusal", () => {
     expect(plan_stdio("lab", "tool$(id)", [], undefined)).toMatch(/shell metacharacters/);
     expect(plan_stdio("lab", "tool|id", [], undefined)).toMatch(/shell metacharacters/);
     expect(plan_stdio("lab", "", [], undefined)).toMatch(/refused mcp command/);
+    expect(plan_stdio("lab", "tool name", [], undefined)).toMatch(/refused mcp command/);
+    expect(plan_stdio("lab", "tool\tname", [], undefined)).toMatch(/refused mcp command/);
+    expect(plan_stdio("lab", "tool ", [], undefined)).toMatch(/refused mcp command/);
   });
 
   it("names the official install when redot is missing and never spawns", async () => {
