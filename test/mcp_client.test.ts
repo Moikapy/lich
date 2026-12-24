@@ -198,6 +198,16 @@ describe("mcp refusal", () => {
       expect(plan_stdio("lab", command, [flag, "1"], undefined)).toMatch(`eval flag '${flag}'`);
     }
     expect(plan_stdio("lab", "node", ["--print=1"], undefined)).toMatch(/eval flag '--print=1'/);
+    const behind_a_value: [string, string[]][] = [
+      ["node", ["-r", "dotenv/config", "-p", "1"]],
+      ["node", ["--require", "./x.js", "--print", "1"]],
+      ["bun", ["--preload", "./x.ts", "-p", "1"]],
+      ["perl", ["-I", "lib", "-E", "1"]],
+      ["php", ["-d", "display_errors=1", "-r", "1"]],
+    ];
+    for (const [command, args] of behind_a_value) {
+      expect(refuse_stdio_command(command, args), args.join(" ")).toMatch(/eval flag/);
+    }
     for (const args of [["server.js", "-p", "3000"], ["-r", "dotenv/config", "server.js"]]) {
       expect(refuse_stdio_command("node", args)).toBeUndefined();
     }

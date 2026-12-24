@@ -40,6 +40,14 @@ const EVAL_FLAGS_BY_BASE: Record<string, readonly string[]> = {
   perl: ["-E"],
   php: ["-r"],
 };
+/** Options that take the next argument, so that argument is not the script name. */
+const VALUE_OPTIONS_BY_BASE: Record<string, readonly string[]> = {
+  node: ["-r", "--require", "--import", "--loader", "--experimental-loader", "-C", "--conditions"],
+  nodejs: ["-r", "--require", "--import", "--loader", "--experimental-loader", "-C", "--conditions"],
+  bun: ["-r", "--preload", "--require", "--import", "--conditions"],
+  perl: ["-I"],
+  php: ["-d"],
+};
 
 export interface McpEntryShape {
   command?: string;
@@ -67,13 +75,20 @@ function refuse_eval_args(base: string, args: readonly string[]): string | undef
   }
   // Past the script name these belong to the script (`node server.js -p 3000`).
   const own_flags = EVAL_FLAGS_BY_BASE[base] ?? [];
+  const value_options = VALUE_OPTIONS_BY_BASE[base] ?? [];
+  let is_value = false;
   for (const arg of args) {
+    if (is_value === true) {
+      is_value = false;
+      continue;
+    }
     if (arg.startsWith("-") === false) {
       return undefined;
     }
     if (own_flags.includes(flag_name(arg)) === true) {
       return `refused ${base} eval flag '${arg}'`;
     }
+    is_value = value_options.includes(arg);
   }
   return undefined;
 }
