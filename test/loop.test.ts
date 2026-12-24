@@ -402,6 +402,40 @@ describe("run_conversation", () => {
     expect(compress_calls).toBe(2);
   });
 
+  it("keeps older turns when compression returns a blank summary", async () => {
+    const pad = "y".repeat(2000);
+    const seed: Message[] = Array.from({ length: 12 }, (_unused, index) => ({
+      role: "user" as const,
+      content: `keep-${index} ${pad}`,
+    }));
+    const chat: ChatFn = async (messages) => {
+      const system_message = messages[0];
+      if (system_message?.role === "system" && system_message.content.includes("compress")) {
+        return result(" \n");
+      }
+      return result("done");
+    };
+    const deps: LoopDeps = {
+      chat,
+      tools: make_tool_runner("ok").runner,
+      definitions: () => [],
+    };
+
+    const outcome = await run_conversation(deps, seed, {
+      max_turns: 1,
+      context_budget_tokens: 50,
+      compress_threshold: 0.5,
+    });
+
+    expect(outcome.stopped_reason).toBe("final");
+    expect(outcome.messages.some((message) => message.role === "user" && message.content.startsWith("keep-0"))).toBe(
+      true,
+    );
+    expect(
+      outcome.messages.some((message) => message.role === "user" && message.content.includes("[context summary")),
+    ).toBe(false);
+  });
+
   it("backs off after a failed compression instead of retrying every turn", async () => {
     const pad = "y".repeat(2000);
     const seed: Message[] = Array.from({ length: 12 }, (_unused, index) => ({
