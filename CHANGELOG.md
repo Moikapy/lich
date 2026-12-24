@@ -14,6 +14,9 @@
   connection forked the file mid-run and dropped that turn's user line.
   `create_serve_server` shares that run queue. `create_serve_prompt_service`
   and `create_serve_session_store` take it as an optional argument.
+- TUI `/resume`, after the launch transcript has already been written, opens a
+  new transcript for the loaded history. The next turn is stored there instead
+  of being appended onto the launch file without that history.
 - Serve: the package ships `schemas/serve-protocol.schema.json`, a JSON Schema
   of the wire protocol generated from `src/serve/protocol.ts`, for non-TS
   clients (#144).
