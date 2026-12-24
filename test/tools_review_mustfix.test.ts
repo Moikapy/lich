@@ -137,6 +137,8 @@ describe("S-2 SSRF helpers", () => {
       "64:ff9b::a00:1",
       "64:ff9b:1::7f00:1",
       "64:ff9b:1:0:0:0:a9fe:a9fe",
+      // RFC 6052 /48 layout of a link-local target, with a public-looking suffix.
+      "64:ff9b:1:a9fe:a9:fe00:808:808",
       "2002:7f00:1::",
       "2002:a9fe:a9fe::1",
       "2002:0a00:1::",

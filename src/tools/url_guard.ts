@@ -120,14 +120,13 @@ function ipv4_from_hextets(hi: number, lo: number): string {
 /**
  * IPv4 carried inside a transition address, if this literal is one.
  * Mapped (`::ffff:0:0/96`), translated (`::ffff:0:0:0/96`), NAT64
- * (`64:ff9b::/96` and local `64:ff9b:1::/48`), and 6to4 (`2002::/16`).
+ * (`64:ff9b::/96`), and 6to4 (`2002::/16`).
  */
 function embedded_ipv4(hextets: readonly number[]): string | undefined {
   const mapped = hextets[0] === 0 && hextets[1] === 0 && hextets[2] === 0 && hextets[3] === 0 && hextets[4] === 0 && hextets[5] === 0xffff;
   const translated = hextets[0] === 0 && hextets[1] === 0 && hextets[2] === 0 && hextets[3] === 0 && hextets[4] === 0xffff && hextets[5] === 0;
   const nat64 = hextets[0] === 0x64 && hextets[1] === 0xff9b && hextets[2] === 0 && hextets[3] === 0 && hextets[4] === 0 && hextets[5] === 0;
-  const nat64_local = hextets[0] === 0x64 && hextets[1] === 0xff9b && hextets[2] === 1;
-  if (mapped === true || translated === true || nat64 === true || nat64_local === true) {
+  if (mapped === true || translated === true || nat64 === true) {
     return ipv4_from_hextets(hextets[6] ?? 0, hextets[7] ?? 0);
   }
   if (hextets[0] === 0x2002) {
@@ -144,6 +143,11 @@ function is_blocked_ipv6(address: string): boolean {
   }
   const hextets = ipv6_hextets(normalized);
   if (hextets === undefined || hextets.slice(0, 6).every((part) => part === 0) === true) {
+    return true;
+  }
+  // Local-use NAT64 (`64:ff9b:1::/48`, RFC 8215) is never a public address, and
+  // where it embeds the IPv4 depends on the operator's prefix length.
+  if (hextets[0] === 0x64 && hextets[1] === 0xff9b && hextets[2] === 1) {
     return true;
   }
   const embedded = embedded_ipv4(hextets);
