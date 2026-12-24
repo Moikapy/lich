@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- Context compression that returns an empty or blank summary no longer drops
+  older turns. The run keeps its history and backs off, the same as when the
+  summarizer call fails.
+- Gateway Twitch: a reply send on a closed socket is logged and the process
+  stays up. The line handler's promise is otherwise unhandled, and Node exits
+  on that rejection.
 - `lich serve`: `session.resume` waits for an in-flight `prompt.submit` that is
   still writing the transcript it resolves to. An exact id on the same socket
   already waited; `latest`, a unique prefix, and a resume from another
