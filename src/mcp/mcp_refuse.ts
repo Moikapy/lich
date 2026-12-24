@@ -42,8 +42,8 @@ const EVAL_FLAGS_BY_BASE: Record<string, readonly string[]> = {
 };
 /** Options that take the next argument, so that argument is not the script name. */
 const VALUE_OPTIONS_BY_BASE: Record<string, readonly string[]> = {
-  node: ["-r", "--require", "--import", "--loader", "--experimental-loader", "-C", "--conditions"],
-  nodejs: ["-r", "--require", "--import", "--loader", "--experimental-loader", "-C", "--conditions"],
+  node: ["-r", "--require", "--import", "--loader", "--experimental-loader", "-C", "--conditions", "--env-file", "--env-file-if-exists"],
+  nodejs: ["-r", "--require", "--import", "--loader", "--experimental-loader", "-C", "--conditions", "--env-file", "--env-file-if-exists"],
   bun: ["-r", "--preload", "--require", "--import", "--conditions"],
   perl: ["-I"],
   php: ["-d"],

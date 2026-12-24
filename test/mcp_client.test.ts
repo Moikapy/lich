@@ -201,7 +201,9 @@ describe("mcp refusal", () => {
     const behind_a_value: [string, string[]][] = [
       ["node", ["-r", "dotenv/config", "-p", "1"]],
       ["node", ["--require", "./x.js", "--print", "1"]],
+      ["node", ["--env-file", ".env", "-p", "1"]],
       ["bun", ["--preload", "./x.ts", "-p", "1"]],
+      ["php", ["-c", "php.ini", "-r", "1"]],
       ["perl", ["-I", "lib", "-E", "1"]],
       ["php", ["-d", "display_errors=1", "-r", "1"]],
     ];
