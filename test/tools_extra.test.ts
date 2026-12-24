@@ -1,6 +1,9 @@
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import http, { createServer, type IncomingMessage, type ServerResponse } from "node:http";
+import https from "node:https";
 import dns from "node:dns/promises";
 import { mkdir, mkdtemp, readdir, rmdir, unlink, writeFile } from "node:fs/promises";
+import type { AddressInfo } from "node:net";
 import type { Dirent } from "node:fs";
 import path from "node:path";
 import { register_builtin_tools } from "../src/tools/builtin/index.js";
@@ -138,11 +141,68 @@ describe("fetch_url", () => {
     expect(result.output.includes("hello world")).toBe(true);
   });
 
+  it("reports measured bytes, treats TEXT/HTML as html, and rejects parameterized images", async () => {
+    const body = "café";
+    stub_fetch(vi.fn(async () => fake_response(body, { headers: { "content-type": "text/plain" } })));
+    const missing = await executor.execute("fetch_url", { url: "https://example.com/a" });
+    expect(missing.ok).toBe(true);
+    expect(missing.output.startsWith("# 200 text/plain (5 bytes)")).toBe(true);
+
+    stub_fetch(
+      vi.fn(async () => fake_response(body, { headers: { "content-type": "text/plain", "content-length": "nope" } })),
+    );
+    const non_numeric = await executor.execute("fetch_url", { url: "https://example.com/a" });
+    expect(non_numeric.output.startsWith("# 200 text/plain (5 bytes)")).toBe(true);
+
+    stub_fetch(
+      vi.fn(async () => fake_response("hi", { headers: { "content-type": "text/plain", "content-length": "0" } })),
+    );
+    const declared = await executor.execute("fetch_url", { url: "https://example.com/a" });
+    expect(declared.output.startsWith("# 200 text/plain (0 bytes)")).toBe(true);
+    expect(declared.output).toContain("hi");
+
+    const untyped = new Response("abcd");
+    untyped.headers.delete("content-type");
+    stub_fetch(vi.fn(async () => untyped));
+    const unknown = await executor.execute("fetch_url", { url: "https://example.com/plain" });
+    expect(unknown.output.startsWith("# 200 unknown (4 bytes)\n")).toBe(true);
+    expect(unknown.output.includes("[html content]")).toBe(false);
+
+    stub_fetch(vi.fn(async () => fake_response("<p>Hi</p>", { headers: { "content-type": "TEXT/HTML" } })));
+    const html = await executor.execute("fetch_url", { url: "https://example.com/page" });
+    expect(html.ok).toBe(true);
+    expect(html.output.includes("# 200 TEXT/HTML (")).toBe(true);
+    expect(html.output.includes("[html content]")).toBe(true);
+
+    const marker = "BODY-MUST-NOT-LEAK";
+    stub_fetch(vi.fn(async () => fake_response(marker, { status: 500, headers: { "content-type": "text/html" } })));
+    const failed = await executor.execute("fetch_url", { url: "https://example.com/boom" });
+    expect(failed).toEqual({ ok: false, output: "", error: "http_500" });
+
+    stub_fetch(
+      vi.fn(async () => fake_response(marker, { headers: { "content-type": "image/svg+xml" } })),
+    );
+    const svg = await executor.execute("fetch_url", { url: "https://example.com/pic.svg" });
+    expect(svg.ok).toBe(false);
+    expect(svg.output).toBe("");
+    expect(svg.error).toBe("unsupported_content_type: image/svg+xml");
+
+    stub_fetch(
+      vi.fn(async () =>
+        fake_response(marker, { headers: { "content-type": "application/octet-stream; charset=binary" } }),
+      ),
+    );
+    const binary = await executor.execute("fetch_url", { url: "https://example.com/blob" });
+    expect(binary.error).toBe("unsupported_content_type: application/octet-stream; charset=binary");
+    expect(JSON.stringify([failed, svg, binary])).not.toContain(marker);
+  });
+
   it("maps non-2xx to http_<status> error", async () => {
     stub_fetch(vi.fn(async () => fake_response("nope", { status: 404, headers: { "content-type": "text/plain" } })));
     const result = await executor.execute("fetch_url", { url: "https://example.com/missing" });
     expect(result.ok).toBe(false);
     expect(result.error).toBe("http_404");
+    expect(result.output).toBe("");
   });
 
   it("rejects image and octet-stream content types", async () => {
@@ -168,6 +228,23 @@ describe("fetch_url", () => {
     const file_scheme = await executor.execute("fetch_url", { url: "file:///etc/passwd" });
     expect(file_scheme.ok).toBe(false);
     expect(file_scheme.error?.startsWith("invalid_url")).toBe(true);
+  });
+
+  it("rejects data and javascript urls before fetch", async () => {
+    const fetch_mock = vi.fn(async () => fake_response("DATA_URL_SECRET"));
+    stub_fetch(fetch_mock);
+    for (const url of ["data:text/plain,DATA_URL_SECRET", "javascript:alert(1)"]) {
+      const fetched = await executor.execute("fetch_url", { url });
+      expect(fetched.ok, url).toBe(false);
+      expect(fetched.output, url).toBe("");
+      expect(fetched.error?.startsWith("invalid_url"), url).toBe(true);
+      expect(fetched.error?.includes("DATA_URL_SECRET"), url).toBe(false);
+      const posted = await executor.execute("http_request", { url });
+      expect(posted.ok, url).toBe(false);
+      expect(posted.output, url).toBe("");
+      expect(posted.error?.startsWith("invalid_url"), url).toBe(true);
+    }
+    expect(fetch_mock).not.toHaveBeenCalled();
   });
 
   it("converts fetch failures into ok:false with a message", async () => {
@@ -201,6 +278,47 @@ describe("fetch_url", () => {
     expect(result.ok).toBe(false);
     expect(result.error?.startsWith("blocked_url")).toBe(true);
     expect(fetch_mock).toHaveBeenCalledTimes(1);
+  });
+
+  it("blocks a protocol-relative loopback redirect and ignores an empty Location", async () => {
+    const relative = vi.fn(async () =>
+      fake_response("redir", { status: 302, headers: { location: "//127.0.0.1/secret" } }),
+    );
+    set_url_guard_fetch(relative);
+    await expect(safe_fetch("http://1.1.1.1/start")).rejects.toThrow("blocked_url: 127.0.0.1");
+    expect(relative).toHaveBeenCalledTimes(1);
+
+    const empty_location = vi.fn(async () => fake_response("stay-here", { status: 302, headers: { location: "" } }));
+    set_url_guard_fetch(empty_location);
+    const response = await safe_fetch("http://1.1.1.1/start");
+    expect(response.status).toBe(302);
+    expect(await response.text()).toBe("stay-here");
+    expect(empty_location).toHaveBeenCalledTimes(1);
+  });
+
+  it("refuses a redirect Location that is not http(s) and does not fetch the next hop", async () => {
+    vi.mocked(dns.lookup).mockImplementation(async (hostname: string, options?: unknown) => {
+      if (hostname.length === 0) {
+        return [] as never;
+      }
+      if (typeof options === "object" && options !== null && (options as { all?: boolean }).all === true) {
+        return [{ address: "93.184.216.34", family: 4 }] as never;
+      }
+      return { address: "93.184.216.34", family: 4 } as never;
+    });
+    const redirected = vi.fn(async () =>
+      fake_response("root:FILE_REDIRECT_SECRET", {
+        status: 302,
+        headers: { location: "file:///etc/passwd", "content-type": "text/plain" },
+      }),
+    );
+    stub_fetch(redirected);
+    const blocked = await executor.execute("fetch_url", { url: "https://example.com/start" });
+    expect(blocked.ok).toBe(false);
+    expect(blocked.output).toBe("");
+    expect(blocked.error?.startsWith("blocked_url")).toBe(true);
+    expect(blocked.error).not.toContain("FILE_REDIRECT_SECRET");
+    expect(redirected).toHaveBeenCalledTimes(1);
   });
 
   it("stops after five redirects and does not replay a POST body", async () => {
@@ -243,6 +361,33 @@ describe("fetch_url", () => {
     });
     await expect(safe_fetch("http://1.1.1.1/loop")).rejects.toThrow(/too_many_redirects/);
     expect(calls).toHaveLength(5);
+  });
+
+  it("rejects a non-byte body before opening a socket", async () => {
+    reset_url_guard_fetch();
+    const http_request = vi.spyOn(http, "request");
+    const https_request = vi.spyOn(https, "request");
+    const bodies: Array<RequestInit["body"]> = [
+      new Blob(["x"]),
+      new URLSearchParams("a=1"),
+      1 as unknown as RequestInit["body"],
+    ];
+    try {
+      for (const body of bodies) {
+        await expect(
+          safe_fetch("http://192.0.2.1/pinned", {
+            method: "POST",
+            body,
+            signal: AbortSignal.timeout(500),
+          }),
+        ).rejects.toThrow(/blocked_url: unsupported_body/);
+      }
+      expect(http_request).not.toHaveBeenCalled();
+      expect(https_request).not.toHaveBeenCalled();
+    } finally {
+      http_request.mockRestore();
+      https_request.mockRestore();
+    }
   });
 
   it("keeps credential headers on a same-origin redirect and drops them cross-origin", async () => {
@@ -302,6 +447,56 @@ describe("fetch_url", () => {
   });
 });
 
+describe("pinned http fetch", () => {
+  it("blocks loopback before the real socket, then pins method, body, and cookies when allowed", async () => {
+    restore_fetch();
+    const saved = process.env["LICH_ALLOW_PRIVATE_URLS"];
+    delete process.env["LICH_ALLOW_PRIVATE_URLS"];
+    let hits = 0;
+    const server = createServer((req: IncomingMessage, res: ServerResponse) => {
+      hits += 1;
+      const chunks: Buffer[] = [];
+      req.on("data", (chunk: Buffer) => {
+        chunks.push(chunk);
+      });
+      req.on("end", () => {
+        res.statusCode = 200;
+        res.setHeader("set-cookie", ["a=1", "b=2"]);
+        res.end(`host=${req.headers.host};method=${req.method};body=${Buffer.concat(chunks).toString("utf8")}`);
+      });
+    });
+    await new Promise<void>((resolve) => {
+      server.listen(0, "127.0.0.1", resolve);
+    });
+    const port = (server.address() as AddressInfo).port;
+    try {
+      await expect(safe_fetch(`http://127.0.0.1:${port}/secret`)).rejects.toThrow(/blocked_url/);
+      expect(hits).toBe(0);
+
+      process.env["LICH_ALLOW_PRIVATE_URLS"] = "1";
+      const response = await safe_fetch(`http://127.0.0.1:${port}/ok`, { method: "POST", body: "payload" });
+      expect(response.status).toBe(200);
+      expect(await response.text()).toBe(`host=127.0.0.1:${port};method=POST;body=payload`);
+      expect(response.headers.getSetCookie()).toEqual(["a=1", "b=2"]);
+      expect(hits).toBe(1);
+
+      const already = new AbortController();
+      already.abort();
+      await expect(safe_fetch(`http://127.0.0.1:${port}/hang`, { signal: already.signal })).rejects.toThrow(/aborted/);
+    } finally {
+      if (saved === undefined) {
+        delete process.env["LICH_ALLOW_PRIVATE_URLS"];
+      } else {
+        process.env["LICH_ALLOW_PRIVATE_URLS"] = saved;
+      }
+      server.closeAllConnections();
+      await new Promise<void>((resolve) => {
+        server.close(() => resolve());
+      });
+    }
+  });
+});
+
 describe("web_search", () => {
   it("parses results, unwraps ddg redirects, and decodes entities", async () => {
     stub_fetch(vi.fn(async () => fake_response(DDG_HTML, { headers: { "content-type": "text/html" } })));
@@ -331,8 +526,68 @@ describe("web_search", () => {
     const thrown = await executor.execute("web_search", { query: "anything" });
     expect(thrown.ok).toBe(false);
     expect(thrown.error?.startsWith("search_failed:")).toBe(true);
+    stub_fetch(vi.fn(async () => {
+      throw "boom";
+    }));
+    const bare = await executor.execute("web_search", { query: "anything" });
+    expect(bare.ok).toBe(false);
+    expect(bare.error).toBe("search_failed: boom");
+    expect(denied.output).toBe("");
+  });
+
+  it("encodes the query, clamps the count, and unwraps both redirect shapes", async () => {
+    const html = ddg_hits(21);
+    const fetch_mock = vi.fn(async () => fake_response(html));
+    stub_fetch(fetch_mock);
+    const encoded = await executor.execute("web_search", { query: "a&b=c q", max_results: 1 });
+    expect(encoded.ok).toBe(true);
+    const called = fetch_mock.mock.calls[0] as unknown as [string] | undefined;
+    expect(called?.[0]).toBe("https://html.duckduckgo.com/html/?q=a%26b%3Dc%20q");
+    expect(encoded.output).toContain("1. Hit 00");
+    expect(encoded.output).not.toContain("2. Hit 01");
+    const two = await executor.execute("web_search", { query: "q", max_results: 2.9 });
+    expect(two.output).toContain("2. Hit 01");
+    expect(two.output).not.toContain("3. Hit 02");
+    const floor = await executor.execute("web_search", { query: "q", max_results: 0 });
+    expect(floor.output).toContain("1. Hit 00");
+    expect(floor.output).not.toContain("2. Hit 01");
+    const capped = await executor.execute("web_search", { query: "q", max_results: 100 });
+    expect(capped.output).toContain("20. Hit 19");
+    expect(capped.output).not.toContain("Hit 20");
+
+    const edges = [
+      "<html><body>",
+      '<a class="result__a" href="//duckduckgo.com/l/?uddg=https%ZZ">bad</a>',
+      '<a class="result__a" href="//duckduckgo.com/l/?rut=only">noudg</a>',
+      '<a class="result__a" href="/l/?uddg=https%3A%2F%2Fexample.com%2Fa">&lt;b&gt;Hi&lt;/b&gt;</a>',
+      '<a class="result__a" href="https://example.com/q">Say &quot;hi&quot; &#39;there&#39; &gt; &amp;quot;</a>',
+      "</body></html>",
+    ].join("\n");
+    stub_fetch(vi.fn(async () => fake_response(edges)));
+    const result = await executor.execute("web_search", { query: "edges" });
+    expect(result.ok).toBe(true);
+    expect(result.output).toContain("1. bad");
+    expect(result.output).toContain("   https%ZZ");
+    expect(result.output).toContain("2. noudg");
+    expect(result.output).toContain("   //duckduckgo.com/l/?rut=only");
+    expect(result.output).toContain("3. Hi");
+    expect(result.output).toContain("   https://example.com/a");
+    expect(result.output.includes("<b>")).toBe(false);
+    expect(result.output).toContain("4. Say \"hi\" 'there' > \"");
+    expect(result.output).not.toContain("&quot;");
+    expect(result.output).not.toContain("&#39;");
   });
 });
+
+function ddg_hits(count: number): string {
+  const lines = ["<html><body>"];
+  for (let index = 0; index < count; index += 1) {
+    const title = `Hit ${String(index).padStart(2, "0")}`;
+    lines.push(`<a class="result__a" href="https://example.com/${index}">${title}</a>`);
+  }
+  lines.push("</body></html>");
+  return lines.join("\n");
+}
 
 describe("http_request", () => {
   it("passes method, headers, and body through; renders status/content-type/body", async () => {
@@ -427,10 +682,80 @@ describe("http_request", () => {
     const bad = await executor.execute("http_request", { url: "https://api.example.com/ping", method: "TRACE" });
     expect(bad.ok).toBe(false);
     expect(bad.error?.startsWith("invalid_method")).toBe(true);
+    const connect = await executor.execute("http_request", { url: "https://api.example.com/ping", method: "connect" });
+    expect(connect.ok).toBe(false);
+    expect(connect.error).toBe("invalid_method: CONNECT");
+    expect(fetch_mock).toHaveBeenCalledTimes(1);
+  });
+
+  it("treats a blank method as GET, sends DELETE bodies, and stringifies header values", async () => {
+    const fetch_mock = vi.fn(async () =>
+      fake_response("abcdef", {
+        headers: { "content-type": "text/plain", "content-length": "99", "retry-after": "3" },
+      }),
+    );
+    stub_fetch(fetch_mock);
+    const blank = await executor.execute("http_request", {
+      url: "https://api.example.com/ping",
+      method: "",
+      body: "should-not-send",
+    });
+    expect(blank.ok).toBe(true);
+    const blank_init = (fetch_mock.mock.calls[0] as unknown as [string, RequestInit] | undefined)?.[1];
+    expect(blank_init?.method).toBe("GET");
+    expect(blank_init?.body).toBeUndefined();
+
+    fetch_mock.mockClear();
+    const deleted = await executor.execute("http_request", {
+      url: "https://api.example.com/ping",
+      method: "delete",
+      headers: { "x-zero": 0, "x-flag": false, "x-skip": undefined },
+      body: "payload",
+    });
+    const delete_init = (fetch_mock.mock.calls[0] as unknown as [string, RequestInit] | undefined)?.[1];
+    expect(deleted.ok).toBe(true);
+    expect(delete_init?.method).toBe("DELETE");
+    expect(delete_init?.body).toBe("payload");
+    const headers = new Headers(delete_init?.headers);
+    expect(headers.get("x-zero")).toBe("0");
+    expect(headers.get("x-flag")).toBe("false");
+    expect(headers.has("x-skip")).toBe(false);
+    expect(deleted.output).toContain("# header content-length: 99");
+    expect(deleted.output).toContain("# header retry-after: 3");
+
+    fetch_mock.mockClear();
+    const untyped = new Response("plain-body");
+    untyped.headers.delete("content-type");
+    fetch_mock.mockImplementation(async () => untyped);
+    const missing_type = await executor.execute("http_request", { url: "https://api.example.com/plain" });
+    expect(missing_type.ok).toBe(true);
+    expect(missing_type.output).toContain("# content-type unknown");
+    expect(missing_type.output).toContain("plain-body");
+
+    const padded = await executor.execute("http_request", {
+      url: "https://api.example.com/ping",
+      method: "GET ",
+    });
+    expect(padded.ok).toBe(false);
+    expect(padded.error).toBe("invalid_method: GET ");
   });
 });
 
 describe("process_list", () => {
+  it("caps the snapshot at max_results and still reports that more processes exist", async () => {
+    const capped = await executor.execute("process_list", { max_results: 1 });
+    expect(capped.ok).toBe(true);
+    const lines = capped.output.split("\n");
+    expect(lines).toHaveLength(2);
+    expect(lines[0]).toMatch(/^\d+\t/);
+    expect(lines[1]).toMatch(/^\(\.\.\. \d+ more processes suppressed\)$/);
+    const floored = await executor.execute("process_list", { max_results: 2.9 });
+    const floored_rows = floored.output.split("\n").filter((line) => /^\d+\t/.test(line));
+    expect(floored_rows).toHaveLength(2);
+    const at_least_one = await executor.execute("process_list", { max_results: -3 });
+    expect(at_least_one.output.split("\n").filter((line) => /^\d+\t/.test(line))).toHaveLength(1);
+  });
+
   it("lists real processes and honors the filter", async () => {
     const listing = await executor.execute("process_list", {});
     expect(listing.ok).toBe(true);
@@ -451,9 +776,32 @@ describe("process_list", () => {
     expect(filtered.ok).toBe(true);
     expect(filtered.output).toBe("no matching processes");
   });
+
+  it("matches a filter case-insensitively against this process", async () => {
+    const runner = path.basename(process.execPath).toUpperCase();
+    const listing = await executor.execute("process_list", { filter: runner, max_results: 500 });
+    expect(listing.ok).toBe(true);
+    expect(listing.output.split("\n").some((line) => line.startsWith(`${process.pid}\t`))).toBe(true);
+  });
 });
 
 describe("disk_usage", () => {
+  it("keeps the full total when the entry list is capped", async () => {
+    await write_temp("du-cap/a.txt", "a".repeat(10));
+    await write_temp("du-cap/b.txt", "b".repeat(100));
+    await write_temp("du-cap/c.txt", "c".repeat(1000));
+    const result = await executor.execute("disk_usage", { path: "du-cap", max_entries: 1 });
+    expect(result.ok).toBe(true);
+    const lines = result.output.split("\n");
+    expect(lines[0]).toBe("1000\tc.txt");
+    expect(result.output).toContain("(... 2 more entries suppressed)");
+    expect(result.output).not.toContain("a.txt");
+    expect(lines[lines.length - 1]).toBe("TOTAL\t1110");
+    const floored = await executor.execute("disk_usage", { path: "du-cap", max_entries: 0 });
+    expect(floored.output.split("\n")[0]).toBe("1000\tc.txt");
+    expect(floored.output).toContain("TOTAL\t1110");
+  });
+
   it("sorts du sizes descending with a total and blocks path escapes", async () => {
     await write_temp("du/small.txt", "x");
     await write_temp("du/big.txt", "y".repeat(1024));
