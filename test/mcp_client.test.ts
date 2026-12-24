@@ -4,11 +4,12 @@
  */
 import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { Agent } from "../src/agent/agent.js";
 import { parse_agent_config } from "../src/agent/config.js";
 import { catalog_client_entry } from "../src/mcp/mcp_catalog_entry.js";
 import { plan_stdio } from "../src/mcp/mcp_plan.js";
+import { refuse_mcp_entry } from "../src/mcp/mcp_pin.js";
 import { create_line_queue } from "../src/mcp/mcp_lines.js";
 import { attach_enabled_mcp_tools } from "../src/mcp/mcp_tools.js";
 import type { LineSpawner } from "../src/mcp/mcp_stdio.js";
@@ -22,6 +23,7 @@ const REDOT_ARGS = ["--headless", "--mcp-server", "--path"] as const;
 const REDOT_TOOLS = ["scene_action", "resource_action", "code_intel", "project_config", "game_control"];
 
 afterEach(async () => {
+  vi.useRealTimers();
   for (const dir of created.splice(0)) {
     await rm(dir, { recursive: true, force: true });
   }
@@ -97,6 +99,31 @@ function empty_record(): SpawnRecord {
 function boom_spawn(): LineSpawner {
   return () => {
     throw new Error("spawned");
+  };
+}
+
+/** Stdio child that accepts writes and never answers, so attach must time out. */
+function hung_spawner(record: SpawnRecord): LineSpawner {
+  return (command, args, env) => {
+    record.calls += 1;
+    record.command = command;
+    record.args = args;
+    record.env = env;
+    const queue = create_line_queue();
+    return {
+      write_line(line: string): void {
+        const msg = JSON.parse(line) as { method?: string };
+        if (typeof msg.method === "string") {
+          record.methods.push(msg.method);
+        }
+      },
+      read_line: () => queue.read(),
+      stop(): void {
+        record.stopped += 1;
+        queue.close();
+      },
+      failed: () => undefined,
+    };
   };
 }
 
@@ -198,6 +225,23 @@ describe("mcp refusal", () => {
     expect(plan_stdio("lab", "tool$(id)", [], undefined)).toMatch(/shell metacharacters/);
     expect(plan_stdio("lab", "tool|id", [], undefined)).toMatch(/shell metacharacters/);
     expect(plan_stdio("lab", "", [], undefined)).toMatch(/refused mcp command/);
+    expect(plan_stdio("lab", "tool name", [], undefined)).toMatch(/refused mcp command/);
+    expect(plan_stdio("lab", "tool\tname", [], undefined)).toMatch(/refused mcp command/);
+    expect(plan_stdio("lab", "tool ", [], undefined)).toMatch(/refused mcp command/);
+    expect(refuse_mcp_entry("lab", {})).toBe("refused mcp entry");
+    expect(plan_stdio("lab", "/usr/bin/bash", ["-c", "id"], undefined)).toMatch(/shell 'bash'/);
+    expect(plan_stdio("lab", "/usr/bin/Bash", ["-lc", "id"], undefined)).toMatch(/shell 'bash'/);
+    expect(plan_stdio("lab", "/usr/bin/curl", ["https://example.invalid/x"], undefined)).toMatch(/download command 'curl'/);
+    expect(plan_stdio("lab", "CURL", ["https://example.invalid/x"], undefined)).toMatch(/download command 'curl'/);
+    expect(plan_stdio("lab", "Bash", ["-c", "id"], undefined)).toMatch(/shell 'bash'/);
+    expect(plan_stdio("lab", "Pwsh", ["-c", "id"], undefined)).toMatch(/shell 'pwsh'/);
+    expect(plan_stdio("lab", "python3", ["script.py", "-c=marker"], undefined)).toMatch(/eval flag '-c=marker'/);
+    expect(plan_stdio("lab", "php", ["-e", "echo 1"], undefined)).toMatch(/eval flag '-e'/);
+    expect(plan_stdio("lab", "php", ["--eval=echo 1"], undefined)).toMatch(/eval flag '--eval=echo 1'/);
+    expect(plan_stdio("lab", "node", ["-EncodedCommand", "YQ=="], undefined)).toMatch(/eval flag '-EncodedCommand'/);
+    expect(plan_stdio("lab", "env", ["--", "sh"], undefined)).toMatch(/env → 'sh'/);
+    expect(plan_stdio("lab", "env", ["-u", "HOME", "bash", "-c", "id"], undefined)).toMatch(/shell 'bash' in args/);
+    expect(plan_stdio("lab", "tool", ["--flag", "/usr/bin/wget"], undefined)).toMatch(/download command 'wget' in args/);
   });
 
   it("names the official install when redot is missing and never spawns", async () => {
@@ -230,6 +274,55 @@ describe("mcp refusal", () => {
       args: redot_args(project),
     });
     expect(plan_stdio("redot", "redot", ["--script", "evil.gd"], work_dir)).toMatch(/refused redot args/);
+  });
+
+  it("resolves a binary after an empty PATH segment and does not echo a missing path", async () => {
+    const work_dir = await temp_dir("mcp-path");
+    const bin_dir = path.join(work_dir, "bin");
+    await mkdir(bin_dir);
+    const binary = path.join(bin_dir, "labtool");
+    await writeFile(binary, "");
+    const env_path = `${path.delimiter}${bin_dir}`;
+    expect(plan_stdio("lab", "labtool", [], env_path)).toEqual({ command: binary, args: [] });
+    expect(plan_stdio("lab", binary, [], undefined)).toEqual({ command: binary, args: [] });
+    const missing = path.join(work_dir, "missing", "labtool");
+    const planned = plan_stdio("lab", "labtool-missing", [], env_path);
+    const slash_miss = plan_stdio("lab", missing, [], undefined);
+    expect(planned).toBe("mcp command not found");
+    expect(slash_miss).toBe("mcp command not found");
+    expect(planned).not.toContain(work_dir);
+    expect(slash_miss).not.toContain(missing);
+  });
+
+  it("still pins redot when the server name is the godot catalog entry", async () => {
+    const work_dir = await temp_dir("mcp-godot-name");
+    const redot = path.join(work_dir, "redot");
+    const lab = path.join(work_dir, "lab");
+    await writeFile(redot, "");
+    await writeFile(lab, "");
+    const project = path.join(work_dir, "game");
+    const official = redot_args(project);
+    expect(plan_stdio("godot", redot, official, undefined)).toEqual({ command: redot, args: official });
+    expect(plan_stdio("godot", redot, ["--script", "evil.gd"], undefined)).toMatch(/refused redot args/);
+    expect(plan_stdio("godot", lab, ["--stdio"], undefined)).toEqual({ command: lab, args: ["--stdio"] });
+    expect(() => parse_agent_config({
+      providers,
+      mcp_servers: { godot: { command: redot, args: ["--script", "evil.gd"] } },
+    })).toThrow(/refused redot args/);
+    const config = parse_agent_config({
+      providers,
+      work_dir,
+      log_level: "error",
+      mcp_servers: { godot: { enabled: true, command: redot, args: official } },
+    });
+    const registry = new ToolRegistry();
+    const sessions = await attach_enabled_mcp_tools(registry, config, {
+      spawn: mock_spawner(empty_record(), ["execute", "scene_action"]),
+    });
+    expect(registry.list().map((tool) => tool.name)).toEqual(["mcp_godot_scene_action"]);
+    for (const session of sessions) {
+      session.close();
+    }
   });
 });
 
@@ -404,6 +497,122 @@ describe("mcp handshake", () => {
 });
 
 describe("mcp tool disablement", () => {
+  it("attaches MCP once across two runs on the same agent", async () => {
+    const work_dir = await temp_dir("mcp-once");
+    const binary = path.join(work_dir, "redot");
+    await writeFile(binary, "");
+    const record = empty_record();
+    const fetch_fn: typeof fetch = async () => new Response(JSON.stringify(chat_ok()), { status: 200 });
+    const agent = new Agent(parse_agent_config({
+      providers: [{ ...providers[0], base_url: "http://127.0.0.1:9", fetch_fn }],
+      work_dir,
+      log_level: "error",
+      tools_enabled: "all",
+      mcp_servers: { redot: { enabled: true, command: binary, args: redot_args(path.join(work_dir, "game")) } },
+    }), [], { mcp: { spawn: mock_spawner(record) } });
+    try {
+      await agent.run({ input: "ping" });
+      await agent.run({ input: "pong" });
+      expect(record.calls).toBe(1);
+      expect(record.stopped).toBe(0);
+    } finally {
+      agent.close();
+    }
+    expect(record.stopped).toBe(1);
+  });
+
+  it("does not retry a failed MCP attach on a later run of the same agent", async () => {
+    const work_dir = await temp_dir("mcp-attach-once-fail");
+    const binary = path.join(work_dir, "redot");
+    await writeFile(binary, "");
+    const record = empty_record();
+    const fetch_fn: typeof fetch = async () => new Response(JSON.stringify(chat_ok()), { status: 200 });
+    const agent = new Agent(parse_agent_config({
+      providers: [{ ...providers[0], base_url: "http://127.0.0.1:9", fetch_fn }],
+      work_dir,
+      log_level: "error",
+      tools_enabled: "all",
+      mcp_servers: { redot: { enabled: true, command: binary, args: redot_args(path.join(work_dir, "game")) } },
+    }), [], { mcp: { spawn: mock_spawner(record, REDOT_TOOLS, false) } });
+    try {
+      await agent.run({ input: "ping" });
+      await agent.run({ input: "pong" });
+      expect(record.calls).toBe(1);
+      expect(record.stopped).toBe(1);
+    } finally {
+      agent.close();
+    }
+  });
+
+  it("skips a hung stdio server after the attach deadline and still attaches the next one", async () => {
+    const work_dir = await temp_dir("mcp-hang");
+    const hung_bin = path.join(work_dir, "hung");
+    const lab_bin = path.join(work_dir, "lab");
+    await writeFile(hung_bin, "");
+    await writeFile(lab_bin, "");
+    const hung = empty_record();
+    const lab = empty_record();
+    const spawn: LineSpawner = (command, args, env) => {
+      if (command === hung_bin) {
+        return hung_spawner(hung)(command, args, env);
+      }
+      return mock_spawner(lab, ["ping"])(command, args, env);
+    };
+    const registry = new ToolRegistry();
+    const config = parse_agent_config({
+      providers,
+      work_dir,
+      log_level: "error",
+      tools_enabled: "all",
+      mcp_servers: {
+        hung: { enabled: true, command: hung_bin, args: ["--stdio"] },
+        lab: { enabled: true, command: lab_bin, args: ["--stdio"] },
+      },
+    });
+    vi.useFakeTimers();
+    const pending = attach_enabled_mcp_tools(registry, config, { spawn });
+    await vi.advanceTimersByTimeAsync(14_999);
+    expect(hung.stopped).toBe(0);
+    expect(registry.list()).toEqual([]);
+    await vi.advanceTimersByTimeAsync(1);
+    const sessions = await pending;
+    expect(hung.calls).toBe(1);
+    expect(hung.methods).toEqual(["initialize"]);
+    expect(hung.stopped).toBe(1);
+    expect(lab.calls).toBe(1);
+    expect(registry.list().map((tool) => tool.name)).toEqual(["mcp_lab_ping"]);
+    expect(sessions).toHaveLength(1);
+    for (const session of sessions) {
+      session.close();
+    }
+  });
+
+  it("skips a hung HTTP MCP server after the attach deadline", async () => {
+    const work_dir = await temp_dir("mcp-http-hang");
+    let fetches = 0;
+    const fetch_fn: typeof fetch = () => {
+      fetches += 1;
+      return new Promise(() => undefined);
+    };
+    const registry = new ToolRegistry();
+    const config = parse_agent_config({
+      providers,
+      work_dir,
+      log_level: "error",
+      tools_enabled: "all",
+      mcp_servers: { loop: { enabled: true, url: "http://127.0.0.1:9/mcp" } },
+    });
+    vi.useFakeTimers();
+    const pending = attach_enabled_mcp_tools(registry, config, { fetch_fn });
+    await vi.advanceTimersByTimeAsync(14_999);
+    expect(fetches).toBe(1);
+    expect(registry.list()).toEqual([]);
+    await vi.advanceTimersByTimeAsync(1);
+    const sessions = await pending;
+    expect(sessions).toEqual([]);
+    expect(registry.list()).toEqual([]);
+  });
+
   it("closes stdio sessions on agent.close so the child stops", async () => {
     const work_dir = await temp_dir("mcp-close");
     const binary = path.join(work_dir, "redot");
@@ -478,6 +687,24 @@ describe("mcp tool disablement", () => {
       providers,
       mcp_servers: { "redot-mcp": { command: "redot", args: redot_args("/game") } },
     })).toThrow(/snake_case/);
+    for (const name of ["Lab", "_lab", "1lab"]) {
+      expect(() => parse_agent_config({
+        providers,
+        mcp_servers: { [name]: { command: "tool" } },
+      })).toThrow(/snake_case/);
+    }
+    expect(parse_agent_config({
+      providers,
+      mcp_servers: { lab_1: { command: "tool" } },
+    }).mcp_servers?.lab_1).toEqual({ enabled: false, command: "tool", args: [] });
+    expect(() => parse_agent_config({
+      providers,
+      mcp_servers: { lab: { enabled: "true", command: "tool", args: ["--stdio"] } },
+    })).toThrow(/boolean/);
+    expect(() => parse_agent_config({
+      providers,
+      mcp_servers: { lab: { enabled: 1, command: "tool", args: ["--stdio"] } },
+    })).toThrow(/boolean/);
     const config = parse_agent_config({
       providers,
       mcp_servers: { loop: { url: "http://localhost:9/mcp" } },

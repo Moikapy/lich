@@ -1,12 +1,14 @@
 /**
  * Review M-2 / M-3 / M-8 / M-9 coverage for the MCP client.
  */
+import path from "node:path";
 import { describe, expect, it } from "vitest";
+import { failed_child, spawn_failure, type LineChild } from "../src/mcp/mcp_child.js";
 import { create_line_queue } from "../src/mcp/mcp_lines.js";
-import type { LineChild } from "../src/mcp/mcp_child.js";
 import { bun_pipes_child } from "../src/mcp/mcp_stdio_bun.js";
+import { node_line_child } from "../src/mcp/mcp_stdio_node.js";
 import { stdio_pipe } from "../src/mcp/mcp_pipe.js";
-import { MCP_NAME_MAX, MCP_SCHEMA_JSON_MAX, parse_tools } from "../src/mcp/mcp_result.js";
+import { MCP_DESC_MAX, MCP_NAME_MAX, MCP_SCHEMA_JSON_MAX, parse_tools } from "../src/mcp/mcp_result.js";
 import { content_text } from "../src/mcp/mcp_content.js";
 
 function scripted_child(replies: Map<number, unknown>): LineChild {
@@ -84,6 +86,88 @@ describe("mcp_pipe id map (M-2)", () => {
     await expect(pipe.request("first", {})).rejects.toThrow(/mcp closed the pipe/);
     await expect(pipe.request("second", {})).rejects.toThrow(/mcp closed the pipe/);
     expect(reads).toBe(1);
+    pipe.close();
+  });
+
+  it("rejects JSON-RPC errors and skips notifications, garbage, and string ids", async () => {
+    const queue = create_line_queue();
+    const child: LineChild = {
+      write_line(line: string): void {
+        const msg = JSON.parse(line) as { id: number; method: string };
+        queue.push("not-json");
+        queue.push(JSON.stringify({ jsonrpc: "2.0", method: "notifications/progress" }));
+        queue.push(JSON.stringify({ jsonrpc: "2.0", id: "1", result: { stolen: true } }));
+        queue.push(JSON.stringify({ jsonrpc: "2.0", id: 99, result: { stray: true } }));
+        if (msg.method === "blank") {
+          queue.push(JSON.stringify({ jsonrpc: "2.0", id: msg.id, error: { message: "" } }));
+          return;
+        }
+        if (msg.method === "weird") {
+          queue.push(JSON.stringify({ jsonrpc: "2.0", id: msg.id, error: { message: 12 } }));
+          return;
+        }
+        queue.push(JSON.stringify({ jsonrpc: "2.0", id: msg.id, result: { ok: true } }));
+      },
+      read_line: () => queue.read(),
+      stop(): void {
+        queue.close();
+      },
+      failed: () => undefined,
+    };
+    const pipe = stdio_pipe(child);
+    await expect(pipe.request("ping", {})).resolves.toEqual({ ok: true });
+    await expect(pipe.request("blank", {})).rejects.toThrow(/^mcp error$/);
+    await expect(pipe.request("weird", {})).rejects.toThrow(/^mcp error$/);
+    pipe.close();
+  });
+
+  it("does not write a request that is already aborted", async () => {
+    const queue = create_line_queue();
+    let writes = 0;
+    const child: LineChild = {
+      write_line(): void {
+        writes += 1;
+      },
+      read_line: () => queue.read(),
+      stop(): void {
+        queue.close();
+      },
+      failed: () => undefined,
+    };
+    const pipe = stdio_pipe(child);
+    const controller = new AbortController();
+    controller.abort();
+    await expect(pipe.request("ping", {}, controller.signal)).rejects.toThrow("cancelled");
+    expect(writes).toBe(0);
+    pipe.close();
+  });
+
+  it("rejects in-flight requests when close() runs, and later requests stay dead", async () => {
+    const queue = create_line_queue();
+    let stopped = 0;
+    const child: LineChild = {
+      write_line(): void {
+        return undefined;
+      },
+      read_line: () => queue.read(),
+      stop(): void {
+        stopped += 1;
+        queue.close();
+      },
+      failed: () => undefined,
+    };
+    const pipe = stdio_pipe(child);
+    const pending = pipe.request("hang", { a: 1 });
+    pipe.close();
+    await expect(pending).rejects.toThrow("mcp closed the pipe");
+    expect(stopped).toBe(1);
+    await expect(pipe.request("later", {})).rejects.toThrow("mcp closed the pipe");
+  });
+
+  it("rejects a pending request with the child spawn failure", async () => {
+    const pipe = stdio_pipe(failed_child("mcp command not found"));
+    await expect(pipe.request("initialize", {})).rejects.toThrow("mcp command not found");
+    await expect(pipe.request("tools/list", {})).rejects.toThrow("mcp command not found");
     pipe.close();
   });
 });
@@ -239,6 +323,78 @@ describe("mcp metadata bounds (M-9)", () => {
     await expect(queue.read()).resolves.toBeUndefined();
   });
 
+  it("keeps lines buffered before close, including an empty line", async () => {
+    const queue = create_line_queue();
+    queue.push("a");
+    queue.push("");
+    queue.push("b");
+    queue.close();
+    await expect(queue.read()).resolves.toBe("a");
+    await expect(queue.read()).resolves.toBe("");
+    await expect(queue.read()).resolves.toBe("b");
+    await expect(queue.read()).resolves.toBeUndefined();
+  });
+
+  it("delivers one pushed line to only the oldest waiter", async () => {
+    const queue = create_line_queue();
+    const first = queue.read();
+    const second = queue.read();
+    queue.push("only");
+    await expect(first).resolves.toBe("only");
+    let second_settled = false;
+    void second.then(() => {
+      second_settled = true;
+    });
+    await Promise.resolve();
+    expect(second_settled).toBe(false);
+    queue.close();
+    await expect(second).resolves.toBeUndefined();
+  });
+
+  it("keeps a name and description at the cap and replaces a bad schema", () => {
+    const exact_name = "n".repeat(MCP_NAME_MAX);
+    const exact_desc = "d".repeat(MCP_DESC_MAX);
+    const circular: Record<string, unknown> = { type: "object" };
+    circular["self"] = circular;
+    const tools = parse_tools({
+      tools: [
+        { name: exact_name, description: `${exact_desc}Z`, inputSchema: circular },
+        { name: "listed", description: exact_desc, inputSchema: ["path"] },
+        {
+          name: "loose",
+          inputSchema: { type: "object", additionalProperties: "false", properties: null, required: "path" },
+        },
+      ],
+    });
+    expect(tools.map((tool) => tool.name)).toEqual([exact_name, "listed", "loose"]);
+    expect(tools[0]?.description).toBe(exact_desc);
+    expect(tools[0]?.description.endsWith("Z")).toBe(false);
+    expect(tools[1]?.description).toBe(exact_desc);
+    expect(tools[0]?.parameters).toEqual({ type: "object" });
+    expect(tools[1]?.parameters).toEqual({ type: "object" });
+    expect(tools[2]?.parameters).toEqual({ type: "object" });
+    expect(tools[2]?.description).toBe("loose");
+  });
+
+  it("does not treat a non-boolean isError as a tool failure and hides the tail past 4000", () => {
+    expect(content_text({ isError: "true", content: [{ type: "text", text: "kept" }] })).toBe("kept");
+    expect(content_text({ content: [{ type: "text", text: "one" }, { type: "text", text: 12 }, { type: "text", text: "two" }] })).toBe(
+      "one\ntwo",
+    );
+    expect(() => content_text({ isError: true, content: [{ type: "image", data: "abc" }] })).toThrow("[image omitted]");
+    const cap = "e".repeat(4000);
+    const tail = "SECRET_TAIL";
+    expect(() => content_text({ isError: true, content: [{ type: "text", text: cap }] })).toThrow(cap);
+    try {
+      content_text({ isError: true, content: [{ type: "text", text: `${cap}${tail}` }] });
+      expect.unreachable();
+    } catch (error) {
+      expect(error).toBeInstanceOf(Error);
+      expect((error as Error).message).toBe(cap);
+      expect((error as Error).message).not.toContain(tail);
+    }
+  });
+
   it("clamps tool error text from content_text", () => {
     const huge = "e".repeat(8000);
     expect(() => content_text({ isError: true, content: [{ type: "text", text: huge }] })).toThrow();
@@ -247,6 +403,51 @@ describe("mcp metadata bounds (M-9)", () => {
     } catch (error) {
       expect(error).toBeInstanceOf(Error);
       expect((error as Error).message.length).toBeLessThanOrEqual(4000);
+    }
+  });
+});
+
+describe("mcp spawn failures", () => {
+  it("maps ENOENT to a stable message and every other code to spawn failed", () => {
+    expect(spawn_failure("ENOENT")).toBe("mcp command not found");
+    expect(spawn_failure("EACCES")).toBe("mcp spawn failed");
+    expect(spawn_failure(undefined)).toBe("mcp spawn failed");
+  });
+
+  it("reports a missing command without the path and does not hang the reader", async () => {
+    const missing = path.join("/tmp", "lich-mcp-missing-bin");
+    const child = node_line_child(missing, ["--stdio"]);
+    await expect(child.read_line()).resolves.toBeUndefined();
+    expect(child.failed()).toBe("mcp command not found");
+    expect(child.failed()).not.toContain(missing);
+    child.stop();
+  });
+
+  it("overlays an mcp entry env onto the child without dropping PATH", async () => {
+    const saved = process.env["LICH_MCP_ENV_PROBE"];
+    process.env["LICH_MCP_ENV_PROBE"] = "from-parent";
+    const child = node_line_child(
+      process.execPath,
+      [
+        "-e",
+        "console.log(JSON.stringify({ probe: process.env.LICH_MCP_ENV_PROBE, extra: process.env.LICH_MCP_ENV_EXTRA, path: typeof process.env.PATH === 'string' && process.env.PATH.length > 0 }))",
+      ],
+      { LICH_MCP_ENV_PROBE: "from-entry", LICH_MCP_ENV_EXTRA: "only-entry" },
+    );
+    try {
+      const line = await child.read_line();
+      expect(JSON.parse(line ?? "")).toEqual({
+        probe: "from-entry",
+        extra: "only-entry",
+        path: true,
+      });
+    } finally {
+      child.stop();
+      if (saved === undefined) {
+        delete process.env["LICH_MCP_ENV_PROBE"];
+      } else {
+        process.env["LICH_MCP_ENV_PROBE"] = saved;
+      }
     }
   });
 });
