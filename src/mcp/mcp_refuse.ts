@@ -32,6 +32,22 @@ const SHELLS = new Set([
 ]);
 const INTERPRETERS = new Set(["node", "nodejs", "python", "python3", "python2", "ruby", "perl", "php"]);
 const EVAL_FLAGS = new Set(["-c", "-e", "--eval", "-Command", "-EncodedCommand"]);
+/** Inline-code flags that mean something else to other interpreters (`node -r` preloads). */
+const EVAL_FLAGS_BY_BASE: Record<string, readonly string[]> = {
+  node: ["-p", "-pe", "--print"],
+  nodejs: ["-p", "-pe", "--print"],
+  bun: ["-p", "--print"],
+  perl: ["-E"],
+  php: ["-r"],
+};
+/** Options that take the next argument, so that argument is not the script name. */
+const VALUE_OPTIONS_BY_BASE: Record<string, readonly string[]> = {
+  node: ["-r", "--require", "--import", "--loader", "--experimental-loader", "-C", "--conditions", "--env-file", "--env-file-if-exists"],
+  nodejs: ["-r", "--require", "--import", "--loader", "--experimental-loader", "-C", "--conditions", "--env-file", "--env-file-if-exists"],
+  bun: ["-r", "--preload", "--require", "--import", "--conditions"],
+  perl: ["-I"],
+  php: ["-d"],
+};
 
 export interface McpEntryShape {
   command?: string;
@@ -56,6 +72,23 @@ function refuse_eval_args(base: string, args: readonly string[]): string | undef
     if (EVAL_FLAGS.has(name) === true) {
       return `refused ${base} eval flag '${arg}'`;
     }
+  }
+  // Past the script name these belong to the script (`node server.js -p 3000`).
+  const own_flags = EVAL_FLAGS_BY_BASE[base] ?? [];
+  const value_options = VALUE_OPTIONS_BY_BASE[base] ?? [];
+  let is_value = false;
+  for (const arg of args) {
+    if (is_value === true) {
+      is_value = false;
+      continue;
+    }
+    if (arg.startsWith("-") === false) {
+      return undefined;
+    }
+    if (own_flags.includes(flag_name(arg)) === true) {
+      return `refused ${base} eval flag '${arg}'`;
+    }
+    is_value = value_options.includes(arg);
   }
   return undefined;
 }

@@ -8,6 +8,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import { Agent } from "../src/agent/agent.js";
 import { parse_agent_config } from "../src/agent/config.js";
 import { catalog_client_entry } from "../src/mcp/mcp_catalog_entry.js";
+import { refuse_stdio_command } from "../src/mcp/mcp_refuse.js";
 import { plan_stdio } from "../src/mcp/mcp_plan.js";
 import { create_line_queue } from "../src/mcp/mcp_lines.js";
 import { attach_enabled_mcp_tools } from "../src/mcp/mcp_tools.js";
@@ -181,6 +182,36 @@ describe("mcp refusal", () => {
     const prefixed = plan_stdio("lab", "env", ["PATH=/usr/bin", "lich-mcp-not-a-binary"], undefined);
     if (typeof prefixed === "string") {
       expect(prefixed).not.toMatch(/refused/);
+    }
+  });
+
+  it("refuses inline-code flags per interpreter, but not a script's own flags", () => {
+    const refused: [string, string][] = [
+      ["php", "-r"],
+      ["perl", "-E"],
+      ["node", "-p"],
+      ["node", "-pe"],
+      ["nodejs", "--print"],
+      ["bun", "-p"],
+    ];
+    for (const [command, flag] of refused) {
+      expect(plan_stdio("lab", command, [flag, "1"], undefined)).toMatch(`eval flag '${flag}'`);
+    }
+    expect(plan_stdio("lab", "node", ["--print=1"], undefined)).toMatch(/eval flag '--print=1'/);
+    const behind_a_value: [string, string[]][] = [
+      ["node", ["-r", "dotenv/config", "-p", "1"]],
+      ["node", ["--require", "./x.js", "--print", "1"]],
+      ["node", ["--env-file", ".env", "-p", "1"]],
+      ["bun", ["--preload", "./x.ts", "-p", "1"]],
+      ["php", ["-c", "php.ini", "-r", "1"]],
+      ["perl", ["-I", "lib", "-E", "1"]],
+      ["php", ["-d", "display_errors=1", "-r", "1"]],
+    ];
+    for (const [command, args] of behind_a_value) {
+      expect(refuse_stdio_command(command, args), args.join(" ")).toMatch(/eval flag/);
+    }
+    for (const args of [["server.js", "-p", "3000"], ["-r", "dotenv/config", "server.js"]]) {
+      expect(refuse_stdio_command("node", args)).toBeUndefined();
     }
   });
 
