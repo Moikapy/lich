@@ -9,7 +9,7 @@
 import { spawn } from "node:child_process";
 import { statSync } from "node:fs";
 import path from "node:path";
-import { clamp_output, resolve_safe_path } from "../../tools/guard.js";
+import { clamp_output, file_tool_denied, resolve_safe_path } from "../../tools/guard.js";
 import type { Tool } from "../../tools/types.js";
 import type {
   AfterToolCallInfo,
@@ -123,6 +123,23 @@ function existing_non_file(resolved: string): boolean {
   }
 }
 
+/** Secret basenames, plus identity files file tools already refuse to read. */
+function is_denied_commit_target(work_dir: string, file_path: string): boolean {
+  return is_secret_path(file_path) === true || file_tool_denied(work_dir, file_path, "read") === true;
+}
+
+/**
+ * A hard link shares its bytes with another name, which may be a secret inside
+ * or outside work_dir. The other names cannot be listed cheaply, so refuse.
+ */
+function has_other_hard_links(resolved: string): boolean {
+  try {
+    return statSync(resolved).nlink > 1;
+  } catch {
+    return false;
+  }
+}
+
 /** Validate one path: pathspec magic, secrets, and non-files never reach git. */
 function invalid_commit_path(raw: string, work_dir: string): string | undefined {
   if (raw === "" || raw === "." || raw === "./") {
@@ -135,11 +152,14 @@ function invalid_commit_path(raw: string, work_dir: string): string | undefined 
   if (resolved === path.resolve(work_dir)) {
     return `invalid_path: ${raw} resolves to work_dir`;
   }
-  if (is_secret_path(raw) === true) {
+  if (is_secret_path(raw) === true || is_denied_commit_target(work_dir, resolved) === true) {
     return `secret_path: ${raw}`;
   }
   if (existing_non_file(resolved) === true) {
     return `invalid_path: ${raw} is not a file`;
+  }
+  if (has_other_hard_links(resolved) === true) {
+    return `invalid_path: ${raw} has other hard links`;
   }
   return undefined;
 }

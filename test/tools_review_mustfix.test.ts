@@ -2,6 +2,7 @@
  * Must-fix tools: symlink escape, forbidden paths, SSRF, run_tests filter, env scrub.
  */
 import dns from "node:dns/promises";
+import { createServer, type Server } from "node:http";
 import { mkdir, mkdtemp, symlink, writeFile, rm } from "node:fs/promises";
 import path from "node:path";
 import { afterAll, afterEach, describe, expect, it, vi } from "vitest";
@@ -14,7 +15,9 @@ import {
   safe_fetch,
   set_url_guard_fetch,
 } from "../src/tools/url_guard.js";
+import { fetch_url_tool } from "../src/tools/builtin/fetch_url.js";
 import { scrub_spawn_env } from "../src/tools/builtin/terminal.js";
+import { read_clamped_text } from "../src/tools/read_clamped.js";
 import { grep_files_tool } from "../src/tools/builtin/grep_files.js";
 import { run_tests_tool, set_test_command_runner, reset_test_command_runner } from "../src/tools/builtin/run_tests.js";
 import { TMP_BASE } from "./helpers/tmp_base.js";
@@ -110,10 +113,54 @@ describe("S-2 SSRF helpers", () => {
     for (const address of blocked) {
       expect(is_blocked_ip(address), address).toBe(true);
     }
-    const public_addrs = ["172.15.255.255", "172.32.0.1", "100.63.0.1", "100.128.0.1", "223.0.0.1", "::ffff:8.8.8.8", "2001:4860:4860::8888", "fe7f::1"];
+    const public_addrs = [
+      "172.15.255.255",
+      "172.32.0.1",
+      "100.63.0.1",
+      "100.128.0.1",
+      "223.0.0.1",
+      "::ffff:8.8.8.8",
+      "::ffff:808:808",
+      "64:ff9b::808:808",
+      "2002:808:808::",
+      "2001:4860:4860::8888",
+      "fe7f::1",
+    ];
     for (const address of public_addrs) {
       expect(is_blocked_ip(address), address).toBe(false);
     }
+  });
+
+  it("blocks transition addresses that embed a private IPv4", () => {
+    const blocked = [
+      "::ffff:7f00:1",
+      "0:0:0:0:0:ffff:127.0.0.1",
+      "::ffff:0:7f00:1",
+      "::ffff:0:169.254.169.254",
+      "64:ff9b::7f00:1",
+      "64:ff9b::a9fe:a9fe",
+      "64:ff9b::a00:1",
+      "64:ff9b:1::7f00:1",
+      "64:ff9b:1:0:0:0:a9fe:a9fe",
+      // RFC 6052 /48 layout of a link-local target, with a public-looking suffix.
+      "64:ff9b:1:a9fe:a9:fe00:808:808",
+      "2002:7f00:1::",
+      "2002:a9fe:a9fe::1",
+      "2002:0a00:1::",
+    ];
+    for (const address of blocked) {
+      expect(is_blocked_ip(address), address).toBe(true);
+    }
+  });
+
+  it("rejects NAT64 metadata literals before connect", async () => {
+    if (private_urls_allowed() === true) {
+      return;
+    }
+    await expect(resolve_public_ip("[64:ff9b::a9fe:a9fe]")).rejects.toThrow(/blocked_url/);
+    await expect(resolve_public_ip("64:ff9b::7f00:1")).rejects.toThrow(/blocked_url/);
+    await expect(resolve_public_ip("2002:a9fe:a9fe::")).rejects.toThrow(/blocked_url/);
+    await expect(resolve_public_ip("64:ff9b::808:808")).resolves.toBe("64:ff9b::808:808");
   });
 
   it("rejects mapped loopback and CGNAT literals before DNS", async () => {
@@ -186,7 +233,150 @@ describe("S-2 SSRF helpers", () => {
     expect(response.status).toBe(200);
     expect(seen).toEqual(["https://example.com/path"]);
   });
+
+  it("stops a pinned download when the body is clamped or abandoned", async () => {
+    const saved = process.env["LICH_ALLOW_PRIVATE_URLS"];
+    process.env["LICH_ALLOW_PRIVATE_URLS"] = "1";
+    const closed = { big: false, hop: false, fail: false };
+    const server = createServer((request, response) => {
+      if (request.url === "/big") {
+        response.writeHead(200, { "content-type": "text/plain" });
+        response.write("abcdefghij");
+        request.on("close", () => {
+          closed.big = true;
+        });
+        return;
+      }
+      if (request.url === "/hop") {
+        response.writeHead(302, { location: "/land" });
+        response.write("redirect-body-that-must-not-block");
+        request.on("close", () => {
+          closed.hop = true;
+        });
+        return;
+      }
+      if (request.url === "/fail") {
+        response.writeHead(500, { "content-type": "text/plain" });
+        response.write("nope");
+        request.on("close", () => {
+          closed.fail = true;
+        });
+        return;
+      }
+      response.writeHead(200, { "content-type": "text/plain" });
+      response.end("landed");
+    });
+    const port = await listen_local(server);
+    const base = `http://127.0.0.1:${port}`;
+    try {
+      const response = await safe_fetch(`${base}/big`);
+      const clamped = await read_clamped_text(response, 4);
+      expect(clamped.text).toBe("abcd");
+      expect(clamped.truncated).toBe(true);
+      await wait_until(() => closed.big);
+      const followed = await safe_fetch(`${base}/hop`);
+      expect(await followed.text()).toBe("landed");
+      await wait_until(() => closed.hop);
+      const failed = await fetch_url_tool.execute(
+        { url: `${base}/fail` },
+        { work_dir: process.cwd(), env: {} },
+      );
+      expect(failed.ok).toBe(false);
+      expect(failed.error).toBe("http_500");
+      await wait_until(() => closed.fail);
+    } finally {
+      server.closeAllConnections();
+      await new Promise<void>((resolve) => {
+        server.close(() => resolve());
+      });
+      restore_private_url_env(saved);
+    }
+  });
+
+  it("survives bodiless and invalid statuses on the pinned path", async () => {
+    const saved = process.env["LICH_ALLOW_PRIVATE_URLS"];
+    process.env["LICH_ALLOW_PRIVATE_URLS"] = "1";
+    const server = createServer((request, response) => {
+      response.writeHead(Number((request.url ?? "").slice(1)));
+      response.end();
+    });
+    const base = `http://127.0.0.1:${await listen_local(server)}`;
+    try {
+      for (const status of [204, 205, 304]) {
+        const response = await safe_fetch(`${base}/${status}`);
+        expect(response.status).toBe(status);
+        expect(await response.text()).toBe("");
+      }
+      await expect(safe_fetch(`${base}/999`)).rejects.toThrow();
+    } finally {
+      server.closeAllConnections();
+      await new Promise<void>((resolve) => {
+        server.close(() => resolve());
+      });
+      restore_private_url_env(saved);
+    }
+  });
+
+  it("cancels a body that fills the budget exactly but never ends", async () => {
+    let cancelled = false;
+    const body = new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.enqueue(new TextEncoder().encode("12345"));
+      },
+      cancel() {
+        cancelled = true;
+      },
+    });
+    const result = await read_clamped_text(new Response(body), 5);
+    expect(result).toEqual({ text: "12345", bytes_read: 5, truncated: false });
+    expect(cancelled).toBe(true);
+  });
+
+  it("fails the body read when the peer closes mid-body", async () => {
+    const saved = process.env["LICH_ALLOW_PRIVATE_URLS"];
+    process.env["LICH_ALLOW_PRIVATE_URLS"] = "1";
+    const server = createServer((_request, response) => {
+      response.writeHead(200, { "content-type": "text/plain", "content-length": "1000" });
+      response.write("hello");
+      setTimeout(() => response.destroy(), 20);
+    });
+    const base = `http://127.0.0.1:${await listen_local(server)}`;
+    try {
+      const response = await safe_fetch(`${base}/`);
+      await expect(response.text()).rejects.toThrow();
+    } finally {
+      server.closeAllConnections();
+      await new Promise<void>((resolve) => {
+        server.close(() => resolve());
+      });
+      restore_private_url_env(saved);
+    }
+  });
 });
+
+function listen_local(server: Server): Promise<number> {
+  return new Promise((resolve) => {
+    server.listen(0, "127.0.0.1", () => {
+      const address = server.address();
+      if (address === null || typeof address === "string") {
+        throw new Error("test server did not bind");
+      }
+      resolve(address.port);
+    });
+  });
+}
+
+async function wait_until(ready: () => boolean): Promise<void> {
+  const deadline = Date.now() + 1000;
+  while (ready() === false) {
+    if (Date.now() > deadline) {
+      throw new Error("timed out waiting for the download to stop");
+    }
+    await new Promise((resolve) => {
+      setTimeout(resolve, 20);
+    });
+  }
+}
 
 describe("S-1/S-3 grep_files guards", () => {
   it("does not follow a symlink file out of work_dir", async () => {

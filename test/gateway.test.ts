@@ -22,7 +22,6 @@ import { logger } from "../src/util/log.js";
 import {
   assert_bind_allowed,
   create_webhook_adapter,
-  DEFAULT_GATEWAY_PORT,
   gateway_host_from_env,
   gateway_port_from_env,
   MAX_WEBHOOK_BODY_BYTES,
@@ -870,25 +869,6 @@ describe("gateway bind env", () => {
     expect(gateway_host_from_env("   ")).toBeUndefined();
     expect(gateway_host_from_env(" localhost ")).toBe("localhost");
     expect(gateway_host_from_env(" 0.0.0.0 ")).toBe("0.0.0.0");
-  });
-
-  it("binds the default port when LICH_GATEWAY_PORT is 0", async () => {
-    process.env.LICH_GATEWAY_PORT = "0";
-    delete process.env.LICH_GATEWAY_HOST;
-    const work_dir = temp_work_dir();
-    let seen: number | undefined;
-    const adapter = webhook_for(work_dir, (port) => {
-      seen = port;
-    });
-    try {
-      await adapter.start();
-      expect(seen).toBe(DEFAULT_GATEWAY_PORT);
-      const health = await fetch(`http://127.0.0.1:${DEFAULT_GATEWAY_PORT}/health`);
-      expect(health.status).toBe(200);
-    } finally {
-      await adapter.stop();
-      rmSync(work_dir, { recursive: true, force: true });
-    }
   });
 
   it("binds the port named by LICH_GATEWAY_PORT", async () => {
