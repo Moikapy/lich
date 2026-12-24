@@ -1,6 +1,7 @@
-import { mkdir, writeFile } from "node:fs/promises";
+import { mkdir } from "node:fs/promises";
 import path from "node:path";
 import type { JsonSchemaObject } from "../../util/json_schema.js";
+import { write_text_atomic } from "../atomic_write.js";
 import { assert_file_tool_access, capture_errors, require_string_arg, resolve_safe_path } from "../guard.js";
 import type { Tool } from "../types.js";
 
@@ -26,7 +27,7 @@ async function write_target(work_dir: string, target: string, content: string): 
   const file_path = resolve_safe_path(work_dir, target, true);
   assert_file_tool_access(work_dir, file_path, "write");
   await mkdir(path.dirname(file_path), { recursive: true });
-  await writeFile(file_path, content, "utf8");
+  await write_text_atomic(file_path, content);
   return `wrote ${content.length} chars to ${target}`;
 }
 

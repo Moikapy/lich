@@ -44,6 +44,9 @@
 - Providers: a tool call whose arguments are a JSON array, or any other
   non-object, is omitted instead of being run. OpenAI-compatible, Anthropic,
   and Ollama clients share this check.
+- `edit_file` and `write_file` replace a file by renaming a finished temp file
+  over it. A write that fails after opening the destination no longer truncates
+  the previous contents.
 - Serve: the package ships `schemas/serve-protocol.schema.json`, a JSON Schema
   of the wire protocol generated from `src/serve/protocol.ts`, for non-TS
   clients (#144).
