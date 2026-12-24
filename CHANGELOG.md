@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- `fetch_url` and `http_request` stream the response body. A huge or unfinished
+  body no longer fills memory, and a peer that drops mid-body fails the call at
+  once instead of hanging until the tool timeout.
+- A 204, 205 or 304 reply, or a status outside 200-599, no longer crashes the
+  process.
 - `lich serve` stays up when a client sends a WebSocket frame over the 1 MiB
   cap. That socket is closed and the error logged; other sessions keep running.
 - Context compression that returns an empty or blank summary no longer drops
@@ -33,6 +38,9 @@
   and IPv4-translated (`::ffff:0:0:0/96`) addresses when the embedded IPv4 is
   private, loopback, or link-local. `http://[64:ff9b::a9fe:a9fe]/` no longer
   passes the SSRF guard on a NAT64 network.
+- HTTP tools drop credential headers (`Authorization`, `Cookie`, API keys) when
+  a redirect leaves the request origin, so a 302 cannot forward a bearer token
+  to another host. Same-origin redirects still send them.
 - Serve: the package ships `schemas/serve-protocol.schema.json`, a JSON Schema
   of the wire protocol generated from `src/serve/protocol.ts`, for non-TS
   clients (#144).
