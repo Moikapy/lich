@@ -151,6 +151,13 @@ export async function compress_messages(
       { signal: params.signal },
     );
     const summary = result.message.content;
+    // A blank reply is a failed compression. Callers treat summary_chars === 0
+    // as "keep the original messages"; returning the stripped window here would
+    // drop older turns while still looking like a failure.
+    if (summary.trim().length === 0) {
+      logger.warn("context compression returned an empty summary");
+      return { messages: [...messages], summary_chars: 0 };
+    }
     const summary_message: UserMessage = {
       role: "user",
       content: `[context summary of earlier turns]\n${summary}\n[end summary]`,
