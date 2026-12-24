@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { execFile } from "node:child_process";
-import { access, chmod, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { access, chmod, link, mkdir, mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { gatekeeper_plugin } from "../src/plugins/builtin/gatekeeper.plugin.js";
 import type { AfterToolCallInfo, BeforeToolCallInfo, HookContext, Plugin } from "../src/plugins/types.js";
@@ -429,6 +429,49 @@ describe("gatekeeper plugin", () => {
     expect(shown.out).not.toContain("P12-SECRET-MARKER");
     expect(shown.out).not.toContain("ENV-LOCAL-SECRET-MARKER");
     expect(shown.out).not.toContain("RSA-PUB-SECRET-MARKER");
+  });
+
+  it("refuses identity files and hardlink or symlink aliases of secrets", async () => {
+    const executor = commit_executor();
+    await mkdir(path.join(tmp_root, ".lich", "profiles"), { recursive: true });
+    await mkdir(path.join(tmp_root, ".lich", "skills"), { recursive: true });
+    await writeFile(path.join(tmp_root, ".env"), "SECRET=hardlink_leak\n");
+    await writeFile(path.join(tmp_root, ".lich", "config.json"), "{\"api_key\":\"sk-leaked\"}\n");
+    await writeFile(path.join(tmp_root, ".lich", "profiles", "home.json"), "{\"api_key\":\"sk-profile\"}\n");
+    await writeFile(path.join(tmp_root, ".lich", "skills", "note.md"), "keep\n");
+    await link(path.join(tmp_root, ".env"), path.join(tmp_root, "innocent.txt"));
+    await link(path.join(tmp_root, ".lich", "config.json"), path.join(tmp_root, "public.json"));
+    await symlink(path.join(tmp_root, ".env"), path.join(tmp_root, "alias.envlink"));
+    const blocked = [
+      ".lich/config.json",
+      ".lich/profiles/home.json",
+      "alias.envlink",
+      "public.json",
+    ];
+    for (const rel of blocked) {
+      const result = await executor.execute("git_commit", { message: "leak", paths: [rel] }, { work_dir: tmp_root, env: {} });
+      expect(result.ok).toBe(false);
+      expect(result.error).toBe(`secret_path: ${rel}`);
+    }
+    const linked = await executor.execute(
+      "git_commit",
+      { message: "leak", paths: ["innocent.txt"] },
+      { work_dir: tmp_root, env: {} },
+    );
+    expect(linked.ok).toBe(false);
+    expect(linked.error).toBe("invalid_path: innocent.txt has other hard links");
+    const allowed = await executor.execute(
+      "git_commit",
+      { message: "skill note", paths: [".lich/skills/note.md"] },
+      { work_dir: tmp_root, env: {} },
+    );
+    expect(allowed.ok).toBe(true);
+    const leaked = await git(tmp_root, ["grep", "-I", "-n", "sk-leaked", "HEAD"]);
+    expect(leaked.out).toBe("");
+    const env_leak = await git(tmp_root, ["grep", "-I", "-n", "hardlink_leak", "HEAD"]);
+    expect(env_leak.out).toBe("");
+    const skill = await git(tmp_root, ["show", "HEAD:.lich/skills/note.md"]);
+    expect(skill.out).toBe("keep\n");
   });
 
   it("does not run an executable post-commit hook", async () => {
