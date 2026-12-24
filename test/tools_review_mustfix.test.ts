@@ -272,6 +272,21 @@ describe("S-2 SSRF helpers", () => {
     }
   });
 
+  it("cancels a body that fills the budget exactly but never ends", async () => {
+    let cancelled = false;
+    const body = new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.enqueue(new TextEncoder().encode("12345"));
+      },
+      cancel() {
+        cancelled = true;
+      },
+    });
+    const result = await read_clamped_text(new Response(body), 5);
+    expect(result).toEqual({ text: "12345", bytes_read: 5, truncated: false });
+    expect(cancelled).toBe(true);
+  });
+
   it("fails the body read when the peer closes mid-body", async () => {
     const saved = process.env["LICH_ALLOW_PRIVATE_URLS"];
     process.env["LICH_ALLOW_PRIVATE_URLS"] = "1";
