@@ -806,6 +806,74 @@ describe("serve prompt rpc", () => {
     expect(kept?.history.some((message) => message.role === "assistant" && message.content === "evicted-reply")).toBe(true);
     expect(kept?.history.some((message) => message.role === "user" && message.content === "evict-me")).toBe(true);
     expect(sessions.get(third.session_id)?.history).toEqual([]);
+
+    sessions.get(third.session_id);
+    const fourth = (await rpc(context, "session.create", { source: "test" }, 5)).result as {
+      session_id: string;
+    };
+    expect(sessions.get(created.session_id)).toBeUndefined();
+    expect(sessions.get(third.session_id)?.history).toEqual([]);
+    expect(sessions.get(fourth.session_id)?.history).toEqual([]);
+  });
+
+  it("keeps the session pinned while a second submit is still queued", async () => {
+    const work_dir = await make_temp_dir("serve-prompt-pin-refcount");
+    const session_dir = path.join(work_dir, "sessions");
+    let fetch_count = 0;
+    let release_first!: () => void;
+    const first_gate = new Promise<void>((resolve) => {
+      release_first = resolve;
+    });
+    let release_second!: () => void;
+    const second_gate = new Promise<void>((resolve) => {
+      release_second = resolve;
+    });
+    const fetch_fn: typeof fetch = async () => {
+      fetch_count += 1;
+      if (fetch_count === 1) {
+        await first_gate;
+      } else {
+        await second_gate;
+      }
+      const content = fetch_count === 1 ? "first-reply" : "second-reply";
+      return new Response(JSON.stringify(completion_body({ role: "assistant", content }, "stop")), { status: 200 });
+    };
+    const sessions = create_serve_session_store(session_dir, 1);
+    const prompts = create_serve_prompt_service(mock_agent(work_dir, fetch_fn), sessions);
+    const context: ServeRpcContext = { version: "9.9.9", sessions, prompts };
+
+    const created = (await rpc(context, "session.create", { source: "test" }, 1)).result as {
+      session_id: string;
+    };
+    const first_submit = rpc(context, "prompt.submit", { session_id: created.session_id, text: "first" }, 2);
+    const second_submit = rpc(context, "prompt.submit", { session_id: created.session_id, text: "second" }, 3);
+    const during = (await rpc(context, "session.create", { source: "during" }, 4)).result as {
+      session_id: string;
+    };
+    expect(sessions.get(created.session_id)).toBeDefined();
+    expect(sessions.get(during.session_id)).toBeDefined();
+
+    release_first();
+    const first = (await first_submit).result as { reply: string };
+    expect(first.reply).toBe("first-reply");
+
+    const after = (await rpc(context, "session.create", { source: "after" }, 5)).result as {
+      session_id: string;
+    };
+    expect(sessions.get(created.session_id)?.history.some(
+      (message) => message.role === "assistant" && message.content === "first-reply",
+    )).toBe(true);
+    expect(sessions.get(during.session_id)).toBeUndefined();
+    expect(sessions.get(after.session_id)?.history).toEqual([]);
+
+    release_second();
+    const second = (await second_submit).result as { reply: string; stopped_reason: string };
+    expect(second.stopped_reason).toBe("final");
+    expect(second.reply).toBe("second-reply");
+    const kept = sessions.get(created.session_id);
+    expect(kept?.history.some((message) => message.role === "user" && message.content === "second")).toBe(true);
+    expect(kept?.history.some((message) => message.role === "assistant" && message.content === "second-reply")).toBe(true);
+    expect(sessions.get(after.session_id)).toBeUndefined();
   });
 
   it("reuses one SessionHandle transcript across multi-turn submits", async () => {
@@ -1709,6 +1777,59 @@ describe("serve prompt over websocket", () => {
       ws.close();
     }
   });
+
+  it("releases a controller armed for a prompt.submit whose id is not a JSON-RPC id", async () => {
+    const work_dir = await make_temp_dir("serve-ws-bad-submit-id");
+    const session_dir = path.join(work_dir, "sessions");
+    let fetch_calls = 0;
+    const fetch_fn: typeof fetch = async () => {
+      fetch_calls += 1;
+      return new Response(JSON.stringify(completion_body({ role: "assistant", content: "ran" }, "stop")), {
+        status: 200,
+      });
+    };
+    const server = create_serve_server({
+      port: 0,
+      boot_stdout: null,
+      session_dir,
+      agent: mock_agent(work_dir, fetch_fn),
+      version: "9.9.9",
+    });
+    servers.push(server);
+    const boot = await server.start();
+    const ws = await open_ws(`ws://127.0.0.1:${boot.port}/?token=${encodeURIComponent(boot.token)}`);
+    try {
+      const create_resp = await request_rpc(ws, {
+        jsonrpc: "2.0",
+        id: 1,
+        method: "session.create",
+        params: { source: "test" },
+      });
+      const session_id = (create_resp.result as { session_id: string }).session_id;
+      for (const id of [true, { n: 1 }]) {
+        const pending = next_frame(ws);
+        ws.send(JSON.stringify({
+          jsonrpc: "2.0",
+          id,
+          method: "prompt.submit",
+          params: { session_id, text: "nope" },
+        }));
+        const body = await pending;
+        expect(body.id).toBeNull();
+        expect(body.error).toMatchObject({ code: -32600, message: "Invalid Request" });
+      }
+      const abort_resp = await request_rpc(ws, {
+        jsonrpc: "2.0",
+        id: 2,
+        method: "prompt.abort",
+        params: { session_id },
+      });
+      expect(abort_resp.result).toEqual({ session_id, aborted: false });
+      expect(fetch_calls).toBe(0);
+    } finally {
+      ws.close();
+    }
+  });
 });
 
 describe("run_serve signal cleanup", () => {
@@ -1756,7 +1877,7 @@ function send_raw_rpc(
   });
 }
 
-async function request_rpc(
+function request_rpc(
   ws: WebSocket,
   request: Record<string, unknown>,
 ): Promise<Record<string, unknown>> {
@@ -1773,6 +1894,16 @@ async function request_rpc(
     };
     ws.on("message", on_message);
     ws.send(JSON.stringify(request));
+  });
+}
+
+function next_frame(ws: WebSocket): Promise<Record<string, unknown>> {
+  return new Promise((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error("rpc timeout")), 5000);
+    ws.once("message", (data) => {
+      clearTimeout(timer);
+      resolve(JSON.parse(String(data)) as Record<string, unknown>);
+    });
   });
 }
 

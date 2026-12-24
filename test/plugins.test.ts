@@ -135,6 +135,55 @@ describe("load_plugins", () => {
     await rm(no_export, { force: true });
   });
 
+  it("freezes a cloned cycle of plugin settings and leaves the caller mutable", async () => {
+    const settings: Record<string, unknown> = { ok: true };
+    settings["self"] = settings;
+    const { plugins, errors } = await load_plugins([{ path: "named.plugin.ts", settings }], FIXTURES);
+    expect(errors).toEqual([]);
+    const loaded = plugins[0]?.settings as { ok: boolean; self: { ok: boolean; self: unknown } };
+    expect(loaded.ok).toBe(true);
+    expect(loaded.self.self).toBe(loaded.self);
+    expect(Object.isFrozen(loaded)).toBe(true);
+    expect(Object.isFrozen(loaded.self)).toBe(true);
+    settings["ok"] = false;
+    expect(loaded.ok).toBe(true);
+    expect(loaded.self.ok).toBe(true);
+  });
+
+  it("refuses suffixes that only look like modules and still loads a real sibling", async () => {
+    const { plugins, errors } = await load_plugins(
+      ["good.plugin.TS", "good.plugin.ts?x=1", "good.plugin.ts.bak", "../../etc/passwd", "named.plugin.ts"],
+      FIXTURES,
+    );
+    expect(plugins.map((loaded) => loaded.plugin.name)).toEqual(["named"]);
+    expect(errors.map((error) => error.error_message)).toEqual([
+      "plugin_entry_not_a_module: good.plugin.TS",
+      "plugin_entry_not_a_module: good.plugin.ts?x=1",
+      "plugin_entry_not_a_module: good.plugin.ts.bak",
+      "plugin_entry_not_a_module: ../../etc/passwd",
+    ]);
+  });
+
+  it("rejects an empty plugin name and still loads a named export beside it", async () => {
+    const dir = await make_temp_dir();
+    const blank = path.join(dir, "blank.plugin.ts");
+    const both = path.join(dir, "both.plugin.ts");
+    await writeFile(blank, "export default { name: \"\", tools: [] };\n", "utf8");
+    await writeFile(
+      both,
+      "export default { name: \"\" };\nexport const plugin = { name: \"kept\", hooks: {} };\n",
+      "utf8",
+    );
+    const rejected = await load_plugins([blank], dir);
+    expect(rejected.plugins).toEqual([]);
+    expect(rejected.errors).toEqual([
+      { entry: blank, error_message: `plugin_module_has_no_plugin_export: ${blank}` },
+    ]);
+    const loaded = await load_plugins([both], dir);
+    expect(loaded.errors).toEqual([]);
+    expect(loaded.plugins.map((item) => item.plugin.name)).toEqual(["kept"]);
+  });
+
   it("refuses non-module entries before import and still loads the rest", async () => {
     const { plugins, errors } = await load_plugins(
       ["notes.txt", "good.plugin.ts", "payload.json"],
@@ -160,6 +209,30 @@ describe("HookedToolRunner", () => {
     expect(result.error).toBe("blocked_by_plugin: nope");
     expect(result.output).toBe("");
     expect(calls).toEqual([]);
+  });
+
+  it("uses the plugin-less reason when a block omits one and summarizes errors, not output", async () => {
+    const { runner, calls } = spy_runner("untouched");
+    const blocked = new HookedToolRunner(runner, [
+      plugin_with({ before_tool_call: async () => ({ block: true }) }),
+    ]);
+    const result = await blocked.execute("blocked_tool", {});
+    expect(result).toEqual({ ok: false, output: "", error: "blocked_by_plugin: plugin-less" });
+    expect(calls).toEqual([]);
+
+    const seen: string[] = [];
+    const failing: WrappedToolRunner = {
+      execute: async () => ({ ok: false, output: "SECRET-OUTPUT-MARKER", error: "denied" }),
+    };
+    const hooked = new HookedToolRunner(failing, [
+      plugin_with({
+        after_tool_call: async (info) => {
+          seen.push(info.result_summary);
+        },
+      }),
+    ]);
+    await hooked.execute("write_file", {});
+    expect(seen).toEqual(["denied"]);
   });
 
   it("passes non-blocking calls through and feeds after hooks a summary", async () => {
@@ -222,6 +295,33 @@ describe("HookedToolRunner", () => {
     await hooked.call_run_start({ input_chars: 7 }, { work_dir: "/tmp" });
     await hooked.call_run_end({ stopped_reason: "final", turns_used: 3 }, { work_dir: "/tmp" });
     expect(marks).toEqual(["start", "end:final:3"]);
+  });
+
+  it("continues lifecycle fan-out when a hook throws", async () => {
+    const marks: string[] = [];
+    const throwing: PluginHooks = {
+      on_run_start: async () => {
+        throw new Error("start blew up");
+      },
+      on_run_end: async () => {
+        throw new Error("end blew up");
+      },
+    };
+    const later: PluginHooks = {
+      on_run_start: async () => {
+        marks.push("start");
+      },
+      on_run_end: async (info) => {
+        marks.push(`end:${info.stopped_reason}`);
+      },
+    };
+    const { runner } = spy_runner("unused");
+    const hooked = new HookedToolRunner(runner, [plugin_with(throwing), plugin_with(later)]);
+    await expect(hooked.call_run_start({ input_chars: 4 }, { work_dir: "/tmp" })).resolves.toBeUndefined();
+    await expect(
+      hooked.call_run_end({ stopped_reason: "aborted", turns_used: 1 }, { work_dir: "/tmp" }),
+    ).resolves.toBeUndefined();
+    expect(marks).toEqual(["start", "end:aborted"]);
   });
 
   it("exposes structured ok/error fields to after hooks (A7)", async () => {
