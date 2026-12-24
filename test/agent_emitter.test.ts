@@ -73,4 +73,21 @@ describe("agent event emitters", () => {
     emitter.emit(body);
     expect(seen).toEqual(["first", "first", "added"]);
   });
+
+  it("drops every handler after clear", () => {
+    const plain = new AgentEmitter();
+    const enveloped_emitter = new EnvelopedAgentEmitter();
+    const seen: string[] = [];
+    plain.on(() => {
+      seen.push("plain");
+    });
+    enveloped_emitter.on(() => {
+      seen.push("enveloped");
+    });
+    plain.clear();
+    enveloped_emitter.clear();
+    plain.emit(body);
+    enveloped_emitter.emit(enveloped);
+    expect(seen).toEqual([]);
+  });
 });

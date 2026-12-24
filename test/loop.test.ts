@@ -2,11 +2,14 @@ import { describe, expect, it } from "vitest";
 import { AgentEmitter, type AgentEventBody } from "../src/agent/events.js";
 import type { ChatFn } from "../src/context/compressor.js";
 import {
+  format_tool_result_content,
   history_after_abort,
   history_after_run_error,
+  note_partial_messages,
   partial_messages_of,
   reply_after_abort,
   run_conversation,
+  tool_message_from_result,
   type LoopDeps,
   type LoopOutcome,
   type ToolRunner,
@@ -145,6 +148,30 @@ describe("run_conversation", () => {
     const last = outcome.messages.at(-1);
     expect(last).toMatchObject({ role: "tool", tool_call_id: "late", is_error: true });
     expect(last?.content).toContain("turn_budget_exhausted");
+  });
+
+  it("does not run any tool when the only turn is the last one", async () => {
+    const emitter = new AgentEmitter();
+    const events: AgentEventBody[] = [];
+    emitter.on((event) => events.push(event));
+    const chat: ChatFn = async () =>
+      result("", [
+        { id: "c1", name: "write_file", args: { path: "a.txt" } },
+        { id: "c2", name: "terminal", args: { command: "rm -rf ." } },
+      ]);
+    const { runner, calls } = make_tool_runner("should-not-run");
+    const deps: LoopDeps = { chat, tools: runner, definitions: () => [], emitter };
+
+    const outcome = await run_conversation(deps, [{ role: "user", content: "go" }], { max_turns: 1 });
+
+    expect(outcome.stopped_reason).toBe("budget");
+    expect(outcome.turns_used).toBe(1);
+    expect(calls).toEqual([]);
+    expect(event_types(events).filter((type) => type === "tool_call_start")).toEqual([]);
+    const skipped = events.filter((event) => event.type === "tool_call_end");
+    expect(skipped).toHaveLength(2);
+    expect(skipped.every((event) => event.type === "tool_call_end" && event.cancelled === true)).toBe(true);
+    expect(outcome.messages.filter((message) => message.role === "tool")).toHaveLength(2);
   });
 
   it("scenario C: abort signal stops the loop before the next LLM call", async () => {
@@ -540,6 +567,37 @@ describe("run_conversation", () => {
     expect(seen[1]).toHaveLength(2);
   });
 
+  it("replaces a mid-history system prompt in place and omits one when unset", async () => {
+    const seen: Array<Array<{ role: string; content: string }>> = [];
+    const chat: ChatFn = async (messages) => {
+      seen.push(messages.map((message) => ({ role: message.role, content: message.content })));
+      return result("done");
+    };
+    const deps: LoopDeps = { chat, tools: make_tool_runner("ok").runner, definitions: () => [] };
+    const history: Message[] = [
+      { role: "user", content: "earlier" },
+      { role: "system", content: "old rules" },
+      { role: "user", content: "hi" },
+    ];
+
+    await run_conversation(deps, history, { max_turns: 1, system_prompt: "new rules" });
+    await run_conversation(deps, history, { max_turns: 1, system_prompt: "old rules" });
+    await run_conversation(deps, [{ role: "user", content: "hi" }], { max_turns: 1 });
+
+    expect(seen[0]).toEqual([
+      { role: "user", content: "earlier" },
+      { role: "system", content: "new rules" },
+      { role: "user", content: "hi" },
+    ]);
+    expect(seen[1]).toEqual([
+      { role: "user", content: "earlier" },
+      { role: "system", content: "old rules" },
+      { role: "user", content: "hi" },
+    ]);
+    expect(seen[2]).toEqual([{ role: "user", content: "hi" }]);
+    expect(history[1]).toEqual({ role: "system", content: "old rules" });
+  });
+
   it("wraps failing tool results in is_error tool messages", async () => {
     const runner: ToolRunner = {
       execute: async () => ({ ok: false, output: "partial", error: "boom" }),
@@ -562,6 +620,32 @@ describe("run_conversation", () => {
       expect(parsed.error).toBe("boom");
     }
     expect(outcome.stopped_reason).toBe("final");
+  });
+
+  it("keeps a failed tool's raw output when the result has no error string", async () => {
+    const runner: ToolRunner = {
+      execute: async () => ({ ok: false, output: "partial text" }),
+    };
+    const chat = make_chat_queue([
+      result("", [{ id: "t8", name: "shell", args: {} }]),
+      result("recovered"),
+    ]);
+    const deps: LoopDeps = { chat, tools: runner, definitions: () => [] };
+
+    const outcome = await run_conversation(deps, [{ role: "user", content: "try" }], { max_turns: 3 });
+
+    const tool_message = outcome.messages.find((message) => message.role === "tool");
+    expect(tool_message).toBeDefined();
+    if (tool_message?.role === "tool") {
+      expect(tool_message.content).toBe("partial text");
+      expect(tool_message.is_error).toBe(true);
+    }
+    expect(format_tool_result_content({ ok: true, output: "plain" })).toBe("plain");
+    expect(format_tool_result_content({ ok: false, output: "raw failure" })).toBe("raw failure");
+    expect(tool_message_from_result(
+      { id: "t1", name: "shell", args: {} },
+      { ok: false, output: "raw failure" },
+    ).is_error).toBe(true);
   });
 
   it("does not consume extra turns for tool execution", async () => {
@@ -596,6 +680,43 @@ describe("run_conversation", () => {
       run_conversation(deps, [{ role: "user", content: "go" }], { max_turns: 2 }),
     ).rejects.toThrow("provider exploded");
     expect(events.some((event) => event.type === "error")).toBe(true);
+  });
+
+  it("keeps a private copy of finished turns and does not stringify it onto the error", () => {
+    const source: Message[] = [
+      { role: "user", content: "secret-prompt" },
+      { role: "assistant", content: "kept" },
+      { role: "user", content: "unanswered" },
+    ];
+    const error = new Error("provider exploded");
+    expect(note_partial_messages(error, source)).toBe(error);
+    source[0] = { role: "user", content: "mutated" };
+    source.push({ role: "user", content: "extra" });
+    expect(partial_messages_of(error)).toEqual([
+      { role: "user", content: "secret-prompt" },
+      { role: "assistant", content: "kept" },
+      { role: "user", content: "unanswered" },
+    ]);
+    expect(JSON.stringify(error).includes("secret-prompt")).toBe(false);
+    expect(Object.keys(error).includes("lich_partial_messages")).toBe(false);
+    expect(history_after_run_error(error)).toEqual([
+      { role: "user", content: "secret-prompt" },
+      { role: "assistant", content: "kept" },
+    ]);
+
+    const copied = new Error("copied");
+    Object.defineProperty(copied, "lich_partial_messages", {
+      value: [{ role: "assistant", content: "from-key" }],
+    });
+    expect(history_after_run_error(copied)).toEqual([{ role: "assistant", content: "from-key" }]);
+
+    const early = new Error("early");
+    note_partial_messages(early, [{ role: "user", content: "go" }]);
+    expect(partial_messages_of(early)).toHaveLength(1);
+    expect(history_after_run_error(early)).toBeUndefined();
+    expect(note_partial_messages("boom", source)).toBe("boom");
+    expect(partial_messages_of("boom")).toBeUndefined();
+    expect(history_after_run_error(null)).toBeUndefined();
   });
 
   it("attaches completed tool turns when a later chat throws", async () => {

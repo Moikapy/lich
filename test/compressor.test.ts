@@ -7,7 +7,7 @@ import {
   truncate_head_tail,
   type ChatFn,
 } from "../src/context/compressor.js";
-import { estimate_text_tokens } from "../src/context/tokens.js";
+import { estimate_message_tokens, estimate_text_tokens } from "../src/context/tokens.js";
 import type { ChatResult, Message, SystemMessage, UserMessage } from "../src/providers/types.js";
 import { ProviderError } from "../src/providers/types.js";
 
@@ -43,6 +43,15 @@ describe("should_compress", () => {
     const at_threshold = [user_message("a".repeat(320))];
     expect(should_compress(under, 100, 0.8)).toBe(false);
     expect(should_compress(at_threshold, 100, 0.8)).toBe(true);
+  });
+
+  it("crosses the threshold on tool-message overhead, not on message count", () => {
+    const empty_tool = { role: "tool" as const, tool_call_id: "c1", name: "read_file", content: "" };
+    const ten_tools = Array.from({ length: 10 }, () => empty_tool);
+    const ten_users = Array.from({ length: 10 }, () => user_message(""));
+    expect(should_compress(ten_tools, 100, 0.8)).toBe(true);
+    expect(should_compress(ten_tools.slice(0, 9), 100, 0.8)).toBe(false);
+    expect(should_compress(ten_users, 100, 0.8)).toBe(false);
   });
 });
 
@@ -169,5 +178,146 @@ describe("compress_messages", () => {
     expect(recent[1]?.role).toBe("assistant");
     expect(recent[2]?.role).toBe("tool");
     expect(recent.slice(1).map((message) => message.role)).toEqual(["assistant", "tool", "user", "user"]);
+  });
+
+  it("forwards the abort signal and keeps history when summarization throws", async () => {
+    const controller = new AbortController();
+    const input = [user_message("u0"), user_message("u1"), user_message("u2")];
+    let seen: AbortSignal | undefined;
+    const chat: ChatFn = async (_messages, _tools, options) => {
+      seen = options?.signal;
+      throw new Error("summarizer down");
+    };
+    const outcome = await compress_messages({ chat }, input, {
+      budget_tokens: 10,
+      keep_recent: 1,
+      signal: controller.signal,
+    });
+    expect(seen).toBe(controller.signal);
+    expect(outcome.messages).toEqual(input);
+    expect(outcome.summary_chars).toBe(0);
+
+    const thrown: ChatFn = async () => {
+      throw "provider down";
+    };
+    const again = await compress_messages({ chat: thrown }, input, { budget_tokens: 10, keep_recent: 1 });
+    expect(again.messages).toEqual(input);
+    expect(again.summary_chars).toBe(0);
+  });
+
+  it("summarizes every non-system turn when keep_recent is not positive", async () => {
+    const requests: string[] = [];
+    const chat: ChatFn = async (messages) => {
+      const request = messages[1];
+      requests.push(request?.role === "user" ? request.content : "");
+      return fixed_chat_result("ALL");
+    };
+    const system = system_message("sys");
+    const users = [user_message("u0"), user_message("u1")];
+    for (const keep_recent of [0, -3]) {
+      const outcome = await compress_messages({ chat }, [system, ...users], { budget_tokens: 10, keep_recent });
+      expect(outcome.summary_chars).toBe(3);
+      expect(outcome.messages).toHaveLength(2);
+      expect(outcome.messages[0]).toBe(system);
+      expect(outcome.messages[1]).toMatchObject({ role: "user" });
+    }
+    expect(requests).toHaveLength(2);
+    expect(requests[0]).toContain("u0");
+    expect(requests[0]).toContain("u1");
+    expect(requests[1]).toContain("u0");
+    expect(requests[1]).toContain("u1");
+  });
+
+  it("does not summarize a transcript that is only tool rows", async () => {
+    const state = { called: false };
+    const chat: ChatFn = async () => {
+      state.called = true;
+      return fixed_chat_result("never");
+    };
+    const input: Message[] = [
+      { role: "tool", tool_call_id: "c1", name: "read_file", content: "one" },
+      { role: "tool", tool_call_id: "c2", name: "read_file", content: "two" },
+    ];
+    const outcome = await compress_messages({ chat }, input, { budget_tokens: 1000, keep_recent: 1 });
+    expect(state.called).toBe(false);
+    expect(outcome.messages).toEqual(input);
+    expect(outcome.summary_chars).toBe(0);
+  });
+
+  it("walks the keep-recent cut back across a run of tool results", async () => {
+    const requests: Message[][] = [];
+    const chat: ChatFn = async (messages) => {
+      requests.push([...messages]);
+      return fixed_chat_result("SUMMARY");
+    };
+    const assistant: Message = {
+      role: "assistant",
+      content: "",
+      tool_calls: [
+        { id: "c1", name: "read_file", args: { path: "a" } },
+        { id: "c2", name: "read_file", args: { path: "b" } },
+      ],
+    };
+    const input: Message[] = [
+      system_message("sys"),
+      user_message("older-turn"),
+      assistant,
+      { role: "tool", tool_call_id: "c1", name: "read_file", content: "FIRST_TOOL_BODY" },
+      { role: "tool", tool_call_id: "c2", name: "read_file", content: "SECOND_TOOL_BODY" },
+      user_message("recent-turn"),
+    ];
+    const outcome = await compress_messages({ chat }, input, { budget_tokens: 1000, keep_recent: 2 });
+
+    expect(requests).toHaveLength(1);
+    const request_user = requests[0]?.[1];
+    expect(request_user?.role).toBe("user");
+    if (request_user?.role === "user") {
+      expect(request_user.content).toContain("older-turn");
+      expect(request_user.content.includes("tool_calls=")).toBe(false);
+      expect(request_user.content.includes("FIRST_TOOL_BODY")).toBe(false);
+      expect(request_user.content.includes("recent-turn")).toBe(false);
+    }
+    expect(outcome.messages[0]?.role).toBe("system");
+    expect(outcome.messages[2]).toBe(assistant);
+    expect(outcome.messages.slice(3).map((message) => message.role)).toEqual(["tool", "tool", "user"]);
+  });
+
+  it("keeps a many-turn transcript inside the char budget and drops the middle", async () => {
+    const requests: Message[][] = [];
+    const chat: ChatFn = async (messages) => {
+      requests.push([...messages]);
+      return fixed_chat_result("ok");
+    };
+    const older = Array.from({ length: 40 }, (_unused, index) => {
+      if (index === 0) {
+        return user_message(`HEADMARK${"a".repeat(500)}`);
+      }
+      if (index === 20) {
+        return user_message(`MIDDLESECRET${"b".repeat(500)}`);
+      }
+      if (index === 39) {
+        return user_message(`${"c".repeat(500)}TAILMARK`);
+      }
+      return user_message(`turn-${index} ${"d".repeat(500)}`);
+    });
+    await compress_messages({ chat }, older, { budget_tokens: 0, keep_recent: 0 });
+
+    const request_user = requests[0]?.[1];
+    expect(request_user?.role).toBe("user");
+    if (request_user?.role === "user") {
+      expect(request_user.content).toContain("HEADMARK");
+      expect(request_user.content).toContain("TAILMARK");
+      expect(request_user.content.includes("MIDDLESECRET")).toBe(false);
+      expect(request_user.content.includes("(Continuing agent run")).toBe(false);
+      expect(request_user.content.length).toBeLessThan(8200);
+    }
+  });
+
+  it("does not throw when tool-call arguments are circular", () => {
+    const tool_calls: unknown[] = [];
+    const assistant = { role: "assistant" as const, content: "ab", tool_calls };
+    tool_calls.push(assistant);
+    const tokens = estimate_message_tokens(assistant as Message);
+    expect(tokens).toBe(estimate_text_tokens("ab") + estimate_text_tokens("[object Object]"));
   });
 });
