@@ -112,6 +112,18 @@ describe("compress_messages", () => {
     }
   });
 
+  it("returns messages unchanged when the summary is empty or blank", async () => {
+    const input = [system_message("sys"), user_message("u0"), user_message("u1"), user_message("u2")];
+    for (const content of ["", "  \n\t"]) {
+      const outcome = await compress_messages({ chat: async () => fixed_chat_result(content) }, input, {
+        budget_tokens: 1000,
+        keep_recent: 1,
+      });
+      expect(outcome.messages).toEqual(input);
+      expect(outcome.summary_chars).toBe(0);
+    }
+  });
+
   it("returns messages unchanged when the chat call fails (best-effort)", async () => {
     const chat: ChatFn = async () => {
       throw new ProviderError({ kind: "network", provider_name: "mock", message: "provider down" });

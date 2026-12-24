@@ -164,8 +164,8 @@ The summary comes back as a single `user` message:
 `[...system, summary, ...recent]`.
 
 **Best-effort fallback.** If the summarizer call throws (including
-`ProviderError`), the failure is logged at warn level and the original
-messages are returned unchanged (`summary_chars: 0`). Compression is an
+`ProviderError`) or returns a blank summary, the failure is logged at warn
+level and the original messages are returned unchanged (`summary_chars: 0`). Compression is an
 optimization, never a correctness requirement. The next turn may still exceed
 the budget; a provider-side context overflow then surfaces as an `overflow`
 error (see [providers](./providers.md#error-taxonomy)).
