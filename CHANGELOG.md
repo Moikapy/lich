@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- `fetch_url` and `http_request` stream the response body. A huge or unfinished
+  body no longer fills memory, and a peer that drops mid-body fails the call at
+  once instead of hanging until the tool timeout.
+- A 204, 205 or 304 reply, or a status outside 200-599, no longer crashes the
+  process.
 - `lich serve` stays up when a client sends a WebSocket frame over the 1 MiB
   cap. That socket is closed and the error logged; other sessions keep running.
 - Context compression that returns an empty or blank summary no longer drops
