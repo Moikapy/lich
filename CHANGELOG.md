@@ -2,6 +2,33 @@
 
 ## Unreleased
 
+- `lich serve` stays up when a client sends a WebSocket frame over the 1 MiB
+  cap. That socket is closed and the error logged; other sessions keep running.
+- Context compression that returns an empty or blank summary no longer drops
+  older turns. The run keeps its history and backs off, the same as when the
+  summarizer call fails.
+- Gateway Twitch: a reply send on a closed socket is logged and the process
+  stays up. The line handler's promise is otherwise unhandled, and Node exits
+  on that rejection.
+- `lich serve`: `session.resume` waits for an in-flight `prompt.submit` that is
+  still writing the transcript it resolves to. An exact id on the same socket
+  already waited; `latest`, a unique prefix, and a resume from another
+  connection forked the file mid-run and dropped that turn's user line.
+  `create_serve_server` shares that run queue. `create_serve_prompt_service`
+  and `create_serve_session_store` take it as an optional argument.
+- TUI `/resume`, after the launch transcript has already been written, opens a
+  new transcript for the loaded history. The next turn is stored there instead
+  of being appended onto the launch file without that history.
+- A tool whose `execute` throws before returning a promise no longer crashes
+  the process when its timeout later fires. The call fails and lich stays up.
+- MCP stdio on Bun: a child that exits while a write is still buffered no longer
+  crashes the process. Pending `stdin.write` / `flush` rejections (EPIPE) are
+  caught, the same way Node listens for `stdin` errors, and the session reports
+  `mcp closed the pipe`.
+- Twitch: the bot ignores its own chat echo when `LICH_TWITCH_NICK` differs
+  only by case from the login Twitch puts on the PRIVMSG. A case-sensitive
+  compare treated that echo as a viewer, so a channel allowlist answered it
+  again and the bot replied to itself without stopping.
 - `edit_file` and `write_file` replace a file by renaming a finished temp file
   over it. A write that fails after opening the destination no longer truncates
   the previous contents.

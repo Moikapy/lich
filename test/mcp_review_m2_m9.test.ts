@@ -4,6 +4,7 @@
 import { describe, expect, it } from "vitest";
 import { create_line_queue } from "../src/mcp/mcp_lines.js";
 import type { LineChild } from "../src/mcp/mcp_child.js";
+import { bun_pipes_child } from "../src/mcp/mcp_stdio_bun.js";
 import { stdio_pipe } from "../src/mcp/mcp_pipe.js";
 import { MCP_NAME_MAX, MCP_SCHEMA_JSON_MAX, parse_tools } from "../src/mcp/mcp_result.js";
 import { content_text } from "../src/mcp/mcp_content.js";
@@ -84,6 +85,85 @@ describe("mcp_pipe id map (M-2)", () => {
     await expect(pipe.request("second", {})).rejects.toThrow(/mcp closed the pipe/);
     expect(reads).toBe(1);
     pipe.close();
+  });
+});
+
+describe("bun stdio EPIPE", () => {
+  function quiet_stream(): ReadableStream<Uint8Array> {
+    return new ReadableStream({
+      start(controller) {
+        controller.close();
+      },
+    });
+  }
+
+  it("a rejected stdin write does not become an unhandled rejection", async () => {
+    const rejections: unknown[] = [];
+    const on_rejection = (error: unknown): void => {
+      rejections.push(error);
+    };
+    process.on("unhandledRejection", on_rejection);
+    try {
+      const child = bun_pipes_child({
+        stdin: {
+          write() {
+            return Promise.reject(new Error("EPIPE: broken pipe, write"));
+          },
+          flush() {
+            return Promise.reject(new Error("EPIPE: broken pipe, flush"));
+          },
+        },
+        stdout: quiet_stream(),
+        stderr: quiet_stream(),
+        kill() {
+          return undefined;
+        },
+      });
+      const pending = child.read_line();
+      child.write_line("{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"ping\"}");
+      await expect(pending).resolves.toBeUndefined();
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      expect(rejections).toEqual([]);
+      expect(child.failed()).toBe("mcp closed the pipe");
+    } finally {
+      process.off("unhandledRejection", on_rejection);
+    }
+  });
+
+  it("a stdout stream error does not become an unhandled rejection", async () => {
+    const rejections: unknown[] = [];
+    const on_rejection = (error: unknown): void => {
+      rejections.push(error);
+    };
+    process.on("unhandledRejection", on_rejection);
+    try {
+      const stdout = new ReadableStream<Uint8Array>({
+        pull(controller) {
+          controller.error(new Error("stdout broke"));
+        },
+      });
+      const child = bun_pipes_child({
+        stdin: {
+          write() {
+            return 1;
+          },
+          flush() {
+            return 1;
+          },
+        },
+        stdout,
+        stderr: quiet_stream(),
+        kill() {
+          return undefined;
+        },
+      });
+      await expect(child.read_line()).resolves.toBeUndefined();
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      expect(rejections).toEqual([]);
+      expect(child.failed()).toBe("mcp closed the pipe");
+    } finally {
+      process.off("unhandledRejection", on_rejection);
+    }
   });
 });
 
