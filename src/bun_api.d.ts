@@ -18,8 +18,18 @@ interface BunSpawned {
   exited: Promise<number>;
 }
 
+/**
+ * `write` / `flush` return a promise when the pipe cannot take the bytes yet.
+ * That promise rejects with EPIPE once the child is gone. Callers must attach
+ * a handler or the rejection exits the process.
+ */
+interface BunFileSink {
+  write(data: string): number | Promise<number>;
+  flush(): number | Promise<number>;
+}
+
 interface BunPipeSpawned {
-  stdin: { write(data: string): number; flush(): void | Promise<void> };
+  stdin: BunFileSink;
   stdout: ReadableStream<Uint8Array>;
   stderr: ReadableStream<Uint8Array>;
   exited: Promise<number>;
