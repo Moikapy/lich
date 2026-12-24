@@ -3,14 +3,14 @@
  * destination. `writeFile` on the destination truncates first, so a full disk
  * or a crash mid-write destroys the previous contents.
  */
+import { randomBytes } from "node:crypto";
 import { chmod, rename, rm, stat, writeFile } from "node:fs/promises";
+import path from "node:path";
 import { is_enoent } from "../util/fs.js";
 
-let temp_counter = 0;
-
+/** Sibling temp name. Not derived from the target, whose name may be at the length limit. */
 function temp_path(file_path: string): string {
-  temp_counter += 1;
-  return `${file_path}.${process.pid}.${temp_counter}.tmp`;
+  return path.join(path.dirname(file_path), `.lich-${randomBytes(8).toString("hex")}.tmp`);
 }
 
 async function existing_mode(file_path: string): Promise<number | undefined> {
@@ -36,7 +36,10 @@ export async function write_text_atomic(file_path: string, text: string): Promis
     }
     await rename(temp, file_path);
   } catch (error) {
-    await rm(temp, { force: true });
+    // EEXIST: another writer owns that name, so it is not ours to delete.
+    if ((error as NodeJS.ErrnoException).code !== "EEXIST") {
+      await rm(temp, { force: true });
+    }
     throw error;
   }
 }

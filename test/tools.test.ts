@@ -3,6 +3,7 @@ import { chmodSync, linkSync, statSync, symlinkSync } from "node:fs";
 import { mkdir, mkdtemp, readFile, readdir, unlink, rmdir, writeFile } from "node:fs/promises";
 import type { Dirent } from "node:fs";
 import path from "node:path";
+import { write_text_atomic } from "../src/tools/atomic_write.js";
 import {
   clamp_output,
   optional_boolean_arg,
@@ -374,6 +375,26 @@ describe("read/write/edit", () => {
     expect(statSync(file).mode & 0o777).toBe(0o600);
     const names = await readdir(path.join(tmp_root, "atomic"));
     expect(names.filter((name) => name.endsWith(".tmp"))).toEqual([]);
+  });
+
+  it("write_text_atomic keeps the old bytes and leaves no temp when the replace fails", async () => {
+    const dir = path.join(tmp_root, "atomic-fail");
+    await mkdir(path.join(dir, "taken"), { recursive: true });
+    await writeFile(path.join(dir, "taken", "keep.txt"), "keep\n");
+    // rename() onto a non-empty directory fails after the temp file was written.
+    await expect(write_text_atomic(path.join(dir, "taken"), "new\n")).rejects.toThrow();
+    expect(await readFile(path.join(dir, "taken", "keep.txt"), "utf8")).toBe("keep\n");
+    expect(await readdir(dir)).toEqual(["taken"]);
+  });
+
+  it("write_file accepts a name at the filesystem length limit", async () => {
+    const registry = new ToolRegistry();
+    register_builtin_tools(registry);
+    const executor = make_executor(registry);
+    const name = `${"n".repeat(251)}.txt`;
+    const result = await executor.execute("write_file", { path: name, content: "long\n" });
+    expect(result.ok).toBe(true);
+    expect(await read_temp(tmp_root, name)).toBe("long\n");
   });
 
   it("edit_file replace_all replaces every occurrence", async () => {
