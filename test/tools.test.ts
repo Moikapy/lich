@@ -387,6 +387,13 @@ describe("read/write/edit", () => {
     expect(await readdir(dir)).toEqual(["taken"]);
   });
 
+  it.skipIf(process.getuid?.() === 0)("write_text_atomic refuses a read-only file", async () => {
+    const file = path.join(tmp_root, "read-only.txt");
+    await writeFile(file, "old\n", { mode: 0o444 });
+    await expect(write_text_atomic(file, "new\n")).rejects.toThrow(/EACCES/);
+    expect(await readFile(file, "utf8")).toBe("old\n");
+  });
+
   it("write_file accepts a name at the filesystem length limit", async () => {
     const registry = new ToolRegistry();
     register_builtin_tools(registry);

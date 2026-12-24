@@ -4,7 +4,8 @@
  * or a crash mid-write destroys the previous contents.
  */
 import { randomBytes } from "node:crypto";
-import { chmod, rename, rm, stat, writeFile } from "node:fs/promises";
+import { constants } from "node:fs";
+import { access, chmod, rename, rm, stat, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { is_enoent } from "../util/fs.js";
 
@@ -29,6 +30,10 @@ export async function write_text_atomic(file_path: string, text: string): Promis
   const temp = temp_path(file_path);
   const mode = await existing_mode(file_path);
   const bits = mode === undefined ? undefined : mode & 0o777;
+  if (mode !== undefined) {
+    // rename() ignores the target's own mode; a read-only file must stay refused.
+    await access(file_path, constants.W_OK);
+  }
   try {
     await writeFile(temp, text, { encoding: "utf8", flag: "wx", mode: bits });
     if (bits !== undefined) {
