@@ -225,6 +225,7 @@ describe("openai compat provider", () => {
                 { id: "bad", type: "function", function: { name: "list_dir", arguments: "[1]" } },
                 { id: "ok", type: "function", function: { name: "list_dir", arguments: '{"path":"."}' } },
                 { id: "num", type: "function", function: { name: "list_dir", arguments: "1" } },
+                { id: "empty", type: "function", function: { name: "list_dir", arguments: [] } },
               ],
             },
             finish_reason: "tool_calls",
@@ -235,7 +236,7 @@ describe("openai compat provider", () => {
     const provider = new OpenAICompatProvider(openai_config({ fetch_fn }));
     const result = await provider.chat([{ role: "user", content: "go" }], [SAMPLE_TOOL]);
     expect(result.message.tool_calls).toEqual([{ id: "ok", name: "list_dir", args: { path: "." } }]);
-    expect(result.message.content.split("[unparseable tool arguments]")).toHaveLength(3);
+    expect(result.message.content.split("[unparseable tool arguments]")).toHaveLength(4);
   });
 
   it("omits executable tool calls and appends a note when arguments do not parse", async () => {
