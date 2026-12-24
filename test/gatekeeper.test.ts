@@ -445,14 +445,17 @@ describe("gatekeeper plugin", () => {
     const blocked = [
       ".lich/config.json",
       ".lich/profiles/home.json",
-      "innocent.txt",
-      "public.json",
       "alias.envlink",
     ];
     for (const rel of blocked) {
       const result = await executor.execute("git_commit", { message: "leak", paths: [rel] }, { work_dir: tmp_root, env: {} });
       expect(result.ok).toBe(false);
       expect(result.error).toBe(`secret_path: ${rel}`);
+    }
+    for (const rel of ["innocent.txt", "public.json"]) {
+      const result = await executor.execute("git_commit", { message: "leak", paths: [rel] }, { work_dir: tmp_root, env: {} });
+      expect(result.ok).toBe(false);
+      expect(result.error).toBe(`invalid_path: ${rel} has other hard links`);
     }
     const allowed = await executor.execute(
       "git_commit",

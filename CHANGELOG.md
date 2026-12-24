@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Gatekeeper `git_commit` refuses `.lich/config.json`, `.lich/profiles/`,
+  symlinks to them or to secret files, and any file with more than one hard
+  link (another name of it may be a secret).
 - `lich serve` stays up when a client sends a WebSocket frame over the 1 MiB
   cap. That socket is closed and the error logged; other sessions keep running.
 - Context compression that returns an empty or blank summary no longer drops

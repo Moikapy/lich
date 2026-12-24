@@ -7,7 +7,7 @@
  * hardcoded git denylist. Per-run state lives in the plugin state channel.
  */
 import { spawn } from "node:child_process";
-import { readdirSync, statSync } from "node:fs";
+import { statSync } from "node:fs";
 import path from "node:path";
 import { clamp_output, file_tool_denied, resolve_safe_path } from "../../tools/guard.js";
 import type { Tool } from "../../tools/types.js";
@@ -128,55 +128,16 @@ function is_denied_commit_target(work_dir: string, file_path: string): boolean {
   return is_secret_path(file_path) === true || file_tool_denied(work_dir, file_path, "read") === true;
 }
 
-function same_inode(left: string, right: string): boolean {
-  try {
-    const a = statSync(left);
-    const b = statSync(right);
-    return a.isFile() === true && b.isFile() === true && a.dev === b.dev && a.ino === b.ino;
-  } catch {
-    return false;
-  }
-}
-
 /**
- * Hardlinks keep a safe basename while sharing bytes with `.env` or
- * `.lich/config.json`. Walk only when the target has extra links.
+ * A hard link shares its bytes with another name, which may be a secret inside
+ * or outside work_dir. The other names cannot be listed cheaply, so refuse.
  */
-function aliases_denied_inode(work_dir: string, resolved: string): boolean {
+function has_other_hard_links(resolved: string): boolean {
   try {
-    if (statSync(resolved).nlink <= 1) {
-      return false;
-    }
+    return statSync(resolved).nlink > 1;
   } catch {
     return false;
   }
-  const pending = [path.resolve(work_dir)];
-  while (pending.length > 0) {
-    const dir = pending.pop();
-    if (dir === undefined) {
-      break;
-    }
-    let entries;
-    try {
-      entries = readdirSync(dir, { withFileTypes: true });
-    } catch {
-      continue;
-    }
-    for (const entry of entries) {
-      if (entry.name === ".git" || entry.name === "node_modules") {
-        continue;
-      }
-      const full = path.join(dir, entry.name);
-      if (entry.isDirectory() === true) {
-        pending.push(full);
-        continue;
-      }
-      if (is_denied_commit_target(work_dir, full) === true && same_inode(full, resolved) === true) {
-        return true;
-      }
-    }
-  }
-  return false;
 }
 
 /** Validate one path: pathspec magic, secrets, and non-files never reach git. */
@@ -197,8 +158,8 @@ function invalid_commit_path(raw: string, work_dir: string): string | undefined 
   if (existing_non_file(resolved) === true) {
     return `invalid_path: ${raw} is not a file`;
   }
-  if (aliases_denied_inode(work_dir, resolved) === true) {
-    return `secret_path: ${raw}`;
+  if (has_other_hard_links(resolved) === true) {
+    return `invalid_path: ${raw} has other hard links`;
   }
   return undefined;
 }

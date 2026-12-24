@@ -96,8 +96,9 @@ commit per run, hardcoded.
 `git_commit` args are `{message, paths}` with 1–50 paths relative to
 `work_dir`. It rejects `""`, `.`, anything resolving to `work_dir`, and
 secret-ish basenames, matched case-insensitively: `.env` and every `.env.*` except the `.env.example` / `.env.sample` / `.env.template` templates, SSH keys (`id_rsa*`, `id_dsa*`, `id_ecdsa*`, `id_ed25519*`, `.pub` included), `*.pem` and `*.p12`.
-It also refuses `.lich/config.json` and `.lich/profiles/`, including a
-symlink or hardlink that resolves to those files or to a secret basename.
+It also refuses `.lich/config.json` and `.lich/profiles/`, a symlink that
+resolves to those files or to a secret basename, and any file with more than
+one hard link, since another of its names may be a secret.
 Unreachable `HEAD` is fail-closed. Recipe: scoped `git add -- <paths>`, then
 `git commit --only` with explicit identity `-c` flags. `timeout_ms` is 60000.
 It never pushes.
