@@ -4,6 +4,7 @@
 import { mkdir, mkdtemp, readFile, writeFile, rm } from "node:fs/promises";
 import path from "node:path";
 import { afterAll, afterEach, describe, expect, it } from "vitest";
+import { grep_files_tool } from "../src/tools/builtin/grep_files.js";
 import { register_builtin_tools } from "../src/tools/builtin/index.js";
 import { reset_test_command_runner, set_test_command_runner } from "../src/tools/builtin/run_tests.js";
 import type { TestCommandRunner } from "../src/tools/builtin/run_tests.js";
@@ -155,17 +156,20 @@ describe("S-8 grep_files ReDoS caps", () => {
 
   it("clamps max_results to the hard ceiling", async () => {
     const work = await make_temp_dir();
-    const lines = Array.from({ length: 50 }, (_, i) => `hit_${i}`).join("\n");
+    const lines = Array.from({ length: 2005 }, (_, index) => `hit_${index}`).join("\n");
     await writeFile(path.join(work, "many.txt"), `${lines}\n`, "utf8");
-    const executor = make_executor(work);
-    const result = await executor.execute("grep_files", {
-      pattern: "hit_",
-      path: "many.txt",
-      max_results: 999999,
-    });
+    const context = { work_dir: work, env: {} };
+    // Call the tool directly: the executor reclamps output at 20000 chars and
+    // would hide both the 2000th hit and the suppression line.
+    const result = await grep_files_tool.execute(
+      { pattern: "hit_", path: "many.txt", max_results: 999999 },
+      context,
+    );
     expect(result.ok).toBe(true);
-    const match_lines = result.output.split("\n").filter((line) => line.includes("hit_"));
-    expect(match_lines.length).toBeLessThanOrEqual(2000);
+    const rows = result.output.split("\n").filter((line) => line.startsWith("many.txt:"));
+    expect(rows).toHaveLength(2000);
+    expect(rows[1999]).toBe("many.txt:2000: hit_1999");
+    expect(result.output.endsWith("(... 1 more matches suppressed)")).toBe(true);
   });
 
   it("matches past column 22 for literal, space, and metachar patterns", async () => {
@@ -207,6 +211,60 @@ describe("S-8 grep_files ReDoS caps", () => {
     expect(regex.output).toContain("lines.txt:4:");
     expect(regex.output).not.toContain("lines.txt:5:");
   });
+
+  it("rejects other nested quantifiers before reading a file", async () => {
+    const work = await make_temp_dir();
+    const executor = make_executor(work);
+    for (const pattern of ["(a*)*", "(a+)*", "(?:a+)+"]) {
+      const result = await executor.execute("grep_files", { pattern, path: "missing.txt" });
+      expect(result.ok).toBe(false);
+      expect(result.error).toBe(`unsafe_regex: nested quantifiers are not supported (${pattern})`);
+    }
+  });
+
+  it("still searches a single quantified group and an alternation", async () => {
+    const work = await make_temp_dir();
+    await writeFile(path.join(work, "ok.txt"), "aaa\nabab\n", "utf8");
+    const executor = make_executor(work);
+    const group = await executor.execute("grep_files", { pattern: "(a+)", path: "ok.txt" });
+    const alternation = await executor.execute("grep_files", { pattern: "(a|b)+", path: "ok.txt" });
+    expect(group.ok).toBe(true);
+    expect(group.output).toContain("ok.txt:1: aaa");
+    expect(alternation.ok).toBe(true);
+    expect(alternation.output).toContain("ok.txt:1: aaa");
+    expect(alternation.output).toContain("ok.txt:2: abab");
+  });
+
+  it("floors max_results at one and ignores a non-numeric cap", async () => {
+    const work = await make_temp_dir();
+    await writeFile(path.join(work, "many.txt"), "hit\nhit\nhit\n", "utf8");
+    const executor = make_executor(work);
+    const floored = await executor.execute("grep_files", { pattern: "hit", path: "many.txt", max_results: 0 });
+    const fractional = await executor.execute("grep_files", { pattern: "hit", path: "many.txt", max_results: 2.9 });
+    const text_cap = await executor.execute("grep_files", {
+      pattern: "hit",
+      path: "many.txt",
+      max_results: "2",
+    });
+    expect(floored.ok).toBe(true);
+    expect(floored.output).toBe("many.txt:1: hit\n(... 1 more matches suppressed)");
+    expect(fractional.output).toBe(
+      "many.txt:1: hit\nmany.txt:2: hit\n(... 1 more matches suppressed)",
+    );
+    expect(text_cap.output).toBe("many.txt:1: hit\nmany.txt:2: hit\nmany.txt:3: hit");
+  });
+
+  it("skips a single file whose name misses the glob", async () => {
+    const work = await make_temp_dir();
+    await writeFile(path.join(work, "note.md"), "hello\n", "utf8");
+    const executor = make_executor(work);
+    const missed = await executor.execute("grep_files", { pattern: "hello", path: "note.md", glob: "*.ts" });
+    const matched = await executor.execute("grep_files", { pattern: "hello", path: "note.md", glob: "*.md" });
+    expect(missed.ok).toBe(true);
+    expect(missed.output).toBe("");
+    expect(matched.ok).toBe(true);
+    expect(matched.output).toContain("note.md:1: hello");
+  });
 });
 
 describe("S-9 HTTP stream clamp", () => {
@@ -216,6 +274,43 @@ describe("S-9 HTTP stream clamp", () => {
       headers: { "content-length": String(50_000_000) },
     });
     expect(() => reject_oversized_content_length(response, 1000)).toThrow(/body_too_large/);
+  });
+
+  it("allows a content-length at the budget and ignores a non-numeric one", () => {
+    const with_length = (value: string): Response =>
+      new Response("abcd", { headers: { "content-length": value } });
+    expect(() => reject_oversized_content_length(with_length("4"), 4)).not.toThrow();
+    expect(() => reject_oversized_content_length(with_length("5"), 4)).toThrow(/body_too_large/);
+    expect(() => reject_oversized_content_length(with_length("1000"), 1000)).not.toThrow();
+    expect(() => reject_oversized_content_length(with_length("1001"), 1000)).toThrow(
+      "body_too_large: content-length 1001 exceeds 1000",
+    );
+    expect(() => reject_oversized_content_length(with_length("nope"), 1)).not.toThrow();
+    expect(() => reject_oversized_content_length(with_length(""), 1)).not.toThrow();
+    expect(() => reject_oversized_content_length(with_length("-1"), 1)).not.toThrow();
+    expect(() => reject_oversized_content_length(new Response("abcd"), 1)).not.toThrow();
+  });
+
+  it("stops a multibyte chunk at the byte budget and survives a cancel failure", async () => {
+    const euro = Buffer.from("€");
+    expect(euro.byteLength).toBe(3);
+    let pulls = 0;
+    const stream = new ReadableStream<Uint8Array>({
+      pull(controller) {
+        pulls += 1;
+        controller.enqueue(euro);
+        if (pulls > 1) {
+          controller.close();
+        }
+      },
+      cancel() {
+        return Promise.reject(new Error("cancel failed"));
+      },
+    });
+    const clamped = await read_clamped_text(new Response(stream), 4);
+    expect(clamped.bytes_read).toBe(4);
+    expect(clamped.truncated).toBe(true);
+    expect(clamped.text.match(/€/g)?.length).toBe(1);
   });
 
   it("streams only up to the byte budget from a ReadableStream body", async () => {
@@ -237,6 +332,43 @@ describe("S-9 HTTP stream clamp", () => {
     expect(clamped.truncated).toBe(true);
     expect(clamped.text.length).toBe(2500);
     expect(reads).toBeLessThan(10);
+  });
+
+  it("keeps a body that ends on the byte budget", async () => {
+    const payload = new Uint8Array(8).fill(66);
+    let opened = false;
+    const stream = new ReadableStream<Uint8Array>({
+      pull(controller) {
+        if (opened === false) {
+          opened = true;
+          controller.enqueue(payload);
+          return;
+        }
+        controller.close();
+      },
+    });
+    const clamped = await read_clamped_text(new Response(stream), payload.byteLength);
+    expect(clamped.truncated).toBe(false);
+    expect(clamped.bytes_read).toBe(payload.byteLength);
+    expect(clamped.text).toBe("B".repeat(payload.byteLength));
+  });
+
+  it("clamps text when the response has no body stream", async () => {
+    const empty = await read_clamped_text(new Response(null), 4);
+    expect(empty).toEqual({ text: "", bytes_read: 0, truncated: false });
+    const over = await read_clamped_text({ body: null, text: async () => "abcdef" } as Response, 4);
+    expect(over).toEqual({ text: "abcd", bytes_read: 4, truncated: true });
+    const exact = await read_clamped_text({ body: null, text: async () => "abcd" } as Response, 4);
+    expect(exact).toEqual({ text: "abcd", bytes_read: 4, truncated: false });
+  });
+
+  it("rejects when the body stream errors", async () => {
+    const stream = new ReadableStream<Uint8Array>({
+      pull() {
+        throw new Error("stream broke");
+      },
+    });
+    await expect(read_clamped_text(new Response(stream), 100)).rejects.toThrow(/stream broke/);
   });
 
   it("fetch_url clamps when content-length exceeds the byte budget", async () => {

@@ -6,6 +6,7 @@
  */
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
+import { request as http_request } from "node:http";
 import { join } from "node:path";
 import { parse_agent_config } from "../src/agent/config.js";
 import {
@@ -20,7 +21,7 @@ import { create_twitch_adapter } from "../src/gateway/twitch.js";
 import { logger } from "../src/util/log.js";
 import { assert_bind_allowed, create_webhook_adapter, MAX_WEBHOOK_BODY_BYTES } from "../src/gateway/webhook.js";
 import { format_agent_reply } from "../src/gateway/format.js";
-import { create_gateway_bus } from "../src/gateway/runner.js";
+import { create_gateway_bus, run_gateway } from "../src/gateway/runner.js";
 import { create_telegram_adapter, split_text, TELEGRAM_CAPABILITIES, TELEGRAM_MAX_MESSAGE_CHARS } from "../src/gateway/telegram.js";
 import { resolve_docs_root } from "../src/tools/builtin/docs_read.js";
 import { parse_irc_line, sanitize_twitch_outbound, TWITCH_MESSAGE_CAP } from "../src/gateway/twitch.js";
@@ -28,7 +29,7 @@ import { note_partial_messages } from "../src/agent/loop.js";
 import { GatewayBus } from "../src/gateway/bus.js";
 import type { Agent, AgentRunResult } from "../src/agent/agent.js";
 import type { Message, Usage } from "../src/providers/types.js";
-import type { GatewayReply } from "../src/gateway/types.js";
+import { open_socket, reply_text, sanitize_agent_error, type GatewayReply } from "../src/gateway/types.js";
 import { TMP_BASE } from "./helpers/tmp_base.js";
 
 const usage_zero: Usage = { prompt_tokens: 0, completion_tokens: 0, total_tokens: 0 };
@@ -91,6 +92,37 @@ function reply_result(reply: string, history: readonly Message[], input: string)
 function temp_work_dir(): string {
   mkdirSync(TMP_BASE, { recursive: true });
   return mkdtempSync(join(TMP_BASE, "lich-gw-"));
+}
+
+/** POST /message with the same header name twice. Fetch collapses duplicates. */
+function post_duplicate_token(port: number, token: string): Promise<{ status: number; body: string }> {
+  const payload = JSON.stringify({ text: "hi" });
+  return new Promise((resolve, reject) => {
+    const req = http_request(
+      {
+        hostname: "127.0.0.1",
+        port,
+        path: "/message",
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          "content-length": Buffer.byteLength(payload),
+          "x-lich-token": [token, token],
+        },
+      },
+      (response) => {
+        const chunks: Buffer[] = [];
+        response.on("data", (chunk: Buffer) => {
+          chunks.push(chunk);
+        });
+        response.on("end", () => {
+          resolve({ status: response.statusCode ?? 0, body: Buffer.concat(chunks).toString("utf8") });
+        });
+      },
+    );
+    req.on("error", reject);
+    req.end(payload);
+  });
 }
 
 /** Second handle() sees whatever cap_history stored from the first run's messages. */
@@ -173,6 +205,20 @@ describe("gateway bus", () => {
       const seen = records[0];
       expect(seen?.history.length).toBe(5);
       expect(seen?.history[0]?.content).toBe("m55");
+    } finally {
+      rmSync(work_dir, { recursive: true, force: true });
+    }
+  });
+
+  it("stores no prior turns when history_cap is 0 or negative", async () => {
+    const work_dir = temp_work_dir();
+    try {
+      const transcript: Message[] = [
+        { role: "user", content: "hello" },
+        { role: "assistant", content: "reply-1" },
+      ];
+      expect(await capped_followup_history(work_dir, transcript, 0)).toEqual([]);
+      expect(await capped_followup_history(work_dir, transcript, -1)).toEqual([]);
     } finally {
       rmSync(work_dir, { recursive: true, force: true });
     }
@@ -589,8 +635,9 @@ describe("gateway bus", () => {
         agent_factory: () => recording_agent(records),
       });
       expect(await allowed.handle("telegram", "chat-1", "user-1", "hi")).toBe("reply-1");
+      expect(await allowed.handle("telegram", "chat-9", "user-1", "again")).toBe("reply-2");
       expect(await allowed.handle("telegram", "chat-1", "other", "nope")).toBeUndefined();
-      expect(records).toHaveLength(1);
+      expect(records).toHaveLength(2);
     } finally {
       rmSync(work_dir, { recursive: true, force: true });
     }
@@ -638,6 +685,26 @@ describe("gateway access", () => {
       const with_chat = config_for(work_dir, { allowed_chats: { discord: ["c"] } });
       expect(is_gateway_sender_allowed(with_chat, "discord", "c", "anyone")).toBe(true);
       expect(is_gateway_sender_allowed(with_chat, "discord", "other", "anyone")).toBe(false);
+    } finally {
+      rmSync(work_dir, { recursive: true, force: true });
+    }
+  });
+
+  it("matches public allowlist ids exactly", () => {
+    const work_dir = temp_work_dir();
+    try {
+      const config = config_for(work_dir, {
+        allowed_users: { discord: ["user-1"], telegram: ["user-1"] },
+        allowed_chats: { twitch: ["lobby"] },
+      });
+      expect(is_gateway_sender_allowed(config, "discord", "c", "user-1")).toBe(true);
+      expect(is_gateway_sender_allowed(config, "discord", "c", "user-10")).toBe(false);
+      expect(is_gateway_sender_allowed(config, "discord", "c", "user-1 ")).toBe(false);
+      expect(is_gateway_sender_allowed(config, "discord", "c", "User-1")).toBe(false);
+      expect(is_gateway_sender_allowed(config, "telegram", "c", "user-1\n")).toBe(false);
+      expect(is_gateway_sender_allowed(config, "twitch", "lobby", "anyone")).toBe(true);
+      expect(is_gateway_sender_allowed(config, "twitch", "lobby ", "anyone")).toBe(false);
+      expect(is_gateway_sender_allowed(config, "twitch", "lob", "anyone")).toBe(false);
     } finally {
       rmSync(work_dir, { recursive: true, force: true });
     }
@@ -1116,6 +1183,191 @@ describe("webhook adapter", () => {
     }
   });
 
+  it("keeps health open without a token and ignores lookalike message routes", async () => {
+    const work_dir = temp_work_dir();
+    process.env.LICH_GATEWAY_TOKEN = "sekrit";
+    let port: number | undefined;
+    const seen: string[] = [];
+    const adapter = make_adapter(work_dir, "echo", (bound) => {
+      port = bound;
+    }, async (_platform, _chat, _user, text) => {
+      seen.push(text);
+      return "ok";
+    });
+    try {
+      await adapter.start();
+      if (port === undefined) {
+        throw new Error("webhook did not report a listening port");
+      }
+      const base = `http://127.0.0.1:${port}`;
+      const health = await fetch(`${base}/health`);
+      expect(health.status).toBe(200);
+      expect(await health.json()).toEqual({ status: "ok" });
+      for (const target of [
+        { method: "GET", path: "/message" },
+        { method: "POST", path: "/health" },
+        { method: "POST", path: "/message?x=1" },
+        { method: "POST", path: "/message/" },
+        { method: "GET", path: "/health/" },
+      ]) {
+        const response = await fetch(`${base}${target.path}`, {
+          method: target.method,
+          headers: { "x-lich-token": "sekrit" },
+          body: target.method === "POST" ? JSON.stringify({ text: "leak" }) : undefined,
+        });
+        expect(response.status, `${target.method} ${target.path}`).toBe(404);
+      }
+      expect(seen).toEqual([]);
+    } finally {
+      await adapter.stop();
+      rmSync(work_dir, { recursive: true, force: true });
+    }
+  });
+
+  it("accepts a body at the exact byte cap", async () => {
+    const work_dir = temp_work_dir();
+    let port: number | undefined;
+    const seen: string[] = [];
+    const adapter = make_adapter(work_dir, "echo", (bound) => {
+      port = bound;
+    }, async (_platform, _chat, _user, text) => {
+      seen.push(`${text.slice(0, 4)}:${text.length}`);
+      return "ok";
+    });
+    try {
+      await adapter.start();
+      if (port === undefined) {
+        throw new Error("webhook did not report a listening port");
+      }
+      const text = "a".repeat(MAX_WEBHOOK_BODY_BYTES - 11);
+      const body = `{"text":"${text}"}`;
+      expect(Buffer.byteLength(body)).toBe(MAX_WEBHOOK_BODY_BYTES);
+      const accepted = await fetch(`http://127.0.0.1:${port}/message`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body,
+      });
+      expect(accepted.status).toBe(200);
+      expect(seen).toEqual([`aaaa:${text.length}`]);
+    } finally {
+      await adapter.stop();
+      rmSync(work_dir, { recursive: true, force: true });
+    }
+  });
+
+  it("rejects a token that is not an exact match, including a duplicated header", async () => {
+    const work_dir = temp_work_dir();
+    process.env.LICH_GATEWAY_TOKEN = "sekrit";
+    let port: number | undefined;
+    const seen: string[] = [];
+    const adapter = make_adapter(work_dir, "echo", (bound) => {
+      port = bound;
+    }, async (_platform, _chat, _user, text) => {
+      seen.push(text);
+      return "ok";
+    });
+    try {
+      await adapter.start();
+      if (port === undefined) {
+        throw new Error("webhook did not report a listening port");
+      }
+      const base = `http://127.0.0.1:${port}/message`;
+      const bodies = JSON.stringify({ text: "hi" });
+      for (const token of ["nope", "sek", "sekrit, extra", "xsekrit", "sekritx"]) {
+        const denied = await fetch(base, {
+          method: "POST",
+          headers: { "x-lich-token": token },
+          body: bodies,
+        });
+        expect(denied.status, token).toBe(401);
+        expect(await denied.json()).toEqual({ error: "unauthorized" });
+      }
+      const duplicated = await post_duplicate_token(port, "sekrit");
+      expect(duplicated.status).toBe(401);
+      expect(duplicated.body).toBe("{\"error\":\"unauthorized\"}");
+      expect(seen).toEqual([]);
+      const allowed = await fetch(base, {
+        method: "POST",
+        headers: { "x-lich-token": "sekrit" },
+        body: bodies,
+      });
+      expect(allowed.status).toBe(200);
+      expect(seen).toEqual(["hi"]);
+    } finally {
+      await adapter.stop();
+      rmSync(work_dir, { recursive: true, force: true });
+    }
+  });
+
+  it("rejects a bad body without running the agent and hides a handler throw", async () => {
+    const work_dir = temp_work_dir();
+    let port: number | undefined;
+    const seen: string[] = [];
+    const adapter = make_adapter(work_dir, "echo", (bound) => {
+      port = bound;
+    }, async (_platform, _chat_id, _user_id, text) => {
+      seen.push(text);
+      if (text === "boom") {
+        throw new Error("secret at /tmp/lich-secret-marker");
+      }
+      return "ok";
+    });
+    try {
+      await adapter.start();
+      if (port === undefined) {
+        throw new Error("webhook did not report a listening port");
+      }
+      const base = `http://127.0.0.1:${port}/message`;
+      for (const body of ["", "   \n", "{", "{not-json", "[]", "null", JSON.stringify({ nope: true })]) {
+        const response = await fetch(base, { method: "POST", body });
+        expect(response.status).toBe(400);
+        expect(await response.text()).toBe("{\"error\":\"text is required\"}");
+      }
+      expect(seen).toEqual([]);
+      const empty = await fetch(base, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ text: "" }),
+      });
+      expect(empty.status).toBe(200);
+      const spaced = await fetch(base, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ text: " " }),
+      });
+      expect(spaced.status).toBe(200);
+      expect(seen).toEqual(["", " "]);
+      const thrown = await fetch(base, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ text: "boom" }),
+      });
+      expect(thrown.status).toBe(500);
+      const thrown_body = await thrown.text();
+      expect(thrown_body).toBe("{\"error\":\"internal error\"}");
+      expect(thrown_body).not.toContain("lich-secret-marker");
+    } finally {
+      await adapter.stop();
+      rmSync(work_dir, { recursive: true, force: true });
+    }
+  });
+
+  it("returns 1 when every gateway platform name is unknown", async () => {
+    const work_dir = temp_work_dir();
+    const stderr = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
+    try {
+      const result = await run_gateway(config_for(work_dir), ["Webhook", "irc"]);
+      expect(result).toBe(1);
+      const text = stderr.mock.calls.map((call) => String(call[0])).join("");
+      expect(text).toContain("lich: unknown gateway platform \"Webhook\" (skipping)");
+      expect(text).toContain("lich: unknown gateway platform \"irc\" (skipping)");
+      expect(text).toContain("lich: gateway needs at least one valid platform (webhook|telegram|discord|twitch)");
+    } finally {
+      stderr.mockRestore();
+      rmSync(work_dir, { recursive: true, force: true });
+    }
+  });
+
   it("rejects a chunked body over the cap when content-length is absent", async () => {
     const work_dir = temp_work_dir();
     let port: number | undefined;
@@ -1163,6 +1415,8 @@ describe("gateway format", () => {
     expect(parsed.usage.total_tokens).toBe(7);
     const null_usage = JSON.parse(format_agent_reply("hi", undefined, "webhook")) as { usage: unknown };
     expect(null_usage.usage).toBeNull();
+    const zero_usage = JSON.parse(format_agent_reply("hi", usage_zero, "webhook")) as { reply: string; usage: Usage };
+    expect(zero_usage).toEqual({ reply: "hi", usage: usage_zero });
   });
 
   it("appends a compact token footer for telegram when usage exists", () => {
@@ -1174,6 +1428,27 @@ describe("gateway format", () => {
   it("omits the footer when usage is missing or zero", () => {
     expect(format_agent_reply("answer", undefined, "discord")).toBe("answer");
     expect(format_agent_reply("answer", usage_zero, "discord")).toBe("answer");
+  });
+
+  it("unwraps reply text and bounds a sanitized agent error", async () => {
+    expect(reply_text(undefined)).toBe("");
+    expect(reply_text("plain")).toBe("plain");
+    expect(reply_text({ text: "wrapped", failed: true })).toBe("wrapped");
+    const marker = "TAIL";
+    const capped = sanitize_agent_error(new Error(`${"a".repeat(300)}${marker}`));
+    expect(capped).toBe(`agent error: ${"a".repeat(300)}`);
+    expect(capped.includes(marker)).toBe(false);
+    expect(sanitize_agent_error(new Error("  \n\t"))).toBe("agent error: unknown");
+    expect(sanitize_agent_error("  boom\nline  ")).toBe("agent error: boom line");
+    const saved = globalThis.WebSocket;
+    delete (globalThis as { WebSocket?: unknown }).WebSocket;
+    try {
+      await expect(open_socket("wss://example.invalid/gateway")).rejects.toThrow(
+        "runtime does not expose a WebSocket constructor",
+      );
+    } finally {
+      globalThis.WebSocket = saved;
+    }
   });
 });
 
@@ -1211,6 +1486,15 @@ describe("telegram splitting", () => {
 
   it("keeps short messages intact as a single chunk", () => {
     expect(split_text("short", TELEGRAM_MAX_MESSAGE_CHARS)).toEqual(["short"]);
+  });
+
+  it("prefers a newline over a later space and hard-cuts a leading space", () => {
+    expect(split_text("ab\ncd efghijklmnop", 10)).toEqual(["ab", "cd", "efghijklmn", "op"]);
+    expect(split_text("ab cd\nxyz", 5)).toEqual(["ab cd", "xyz"]);
+    expect(split_text("a    b", 2)).toEqual(["a ", "b"]);
+    const chunks = split_text(" abcdef", 3);
+    expect(chunks).toEqual([" ab", "cde", "f"]);
+    expect(chunks.join("")).toBe(" abcdef");
   });
 
   it("degrades to an idle adapter when the token is missing", () => {
@@ -1253,9 +1537,15 @@ describe("twitch irc parsing", () => {
   it("treats 001 or GLOBALUSERSTATE as the welcome only in the command position", () => {
     expect(parse_irc_line(":tmi.twitch.tv GLOBALUSERSTATE").kind).toBe("welcome");
     expect(parse_irc_line("@badge-info=;badges=;user-id=1 :tmi.twitch.tv GLOBALUSERSTATE").kind).toBe("welcome");
+    expect(parse_irc_line(":tmi.twitch.tv 001").kind).toBe("welcome");
+    expect(parse_irc_line("@badge-info=;badges= :tmi.twitch.tv 001").kind).toBe("welcome");
+    expect(parse_irc_line("@badge-info=;badges= :tmi.twitch.tv 001 nick :Welcome").kind).toBe("welcome");
+    expect(parse_irc_line(":tmi.twitch.tv 0010 nick :not a welcome").kind).toBe("other");
     const in_text = [
       "@badges= :viewer!viewer@viewer.tmi.twitch.tv PRIVMSG #chan :hi GLOBALUSERSTATE there",
       ":viewer!viewer@viewer.tmi.twitch.tv PRIVMSG #chan :lol :) 001 points",
+      ":001!viewer@viewer.tmi.twitch.tv PRIVMSG #chan :hi",
+      "@GLOBALUSERSTATE :viewer!viewer@viewer.tmi.twitch.tv PRIVMSG #chan :hello",
     ];
     for (const line of in_text) {
       expect(parse_irc_line(line).kind).toBe("privmsg");

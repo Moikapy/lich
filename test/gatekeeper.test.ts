@@ -117,6 +117,27 @@ describe("gatekeeper plugin", () => {
     expect(verdict).toEqual({});
   });
 
+  it("fails closed when gate flags are missing or not booleans", async () => {
+    const plugin = gatekeeper_plugin(true);
+    const missing = await plugin.hooks?.before_tool_call?.(before_info("git_commit", {}), { work_dir: tmp_root });
+    expect(missing).toEqual({ block: true, reason: "tests_not_ok" });
+    const string_tests = await plugin.hooks?.before_tool_call?.(
+      before_info("git_commit", {}),
+      ctx_for(new Map<string, unknown>([["tests_ok", "true"], ["dirty", false], ["commits", 0]])),
+    );
+    expect(string_tests).toEqual({ block: true, reason: "tests_not_ok" });
+    const string_dirty = await plugin.hooks?.before_tool_call?.(
+      before_info("git_commit", {}),
+      ctx_for(new Map<string, unknown>([["tests_ok", true], ["dirty", "false"], ["commits", 0]])),
+    );
+    expect(string_dirty).toEqual({ block: true, reason: "worktree_dirty" });
+    const later_commit = await plugin.hooks?.before_tool_call?.(
+      before_info("git_commit", {}),
+      ctx_for(new Map<string, unknown>([["tests_ok", true], ["dirty", false], ["commits", 2]])),
+    );
+    expect(later_commit).toEqual({ block: true, reason: "commit_budget_exhausted" });
+  });
+
   it("blocks terminal git commit/push and plumbing, but not innocent commands", async () => {
     const plugin = gatekeeper_plugin(true);
     const state = new Map<string, unknown>();
@@ -127,6 +148,25 @@ describe("gatekeeper plugin", () => {
     }
     const innocent = await plugin.hooks?.before_tool_call?.(before_info("terminal", { command: "ls -la" }), ctx_for(state));
     expect(innocent?.block).toBeUndefined();
+  });
+
+  it("blocks commit and push when whitespace before the verb is not a space", async () => {
+    const plugin = gatekeeper_plugin(true);
+    const state = new Map<string, unknown>();
+    const blocked: Array<[string, string]> = [
+      ["git\ncommit -m x", "commit"],
+      ["git\r\npush origin", "push"],
+      ["git\tcommit", "commit"],
+      ["echo\t--push", "--push"],
+    ];
+    for (const [command, token] of blocked) {
+      const verdict = await plugin.hooks?.before_tool_call?.(before_info("terminal", { command }), ctx_for(state));
+      expect(verdict, command).toEqual({ block: true, reason: `git_denylist: ${token}` });
+    }
+    for (const command of ["echo\ncommitment", "git\ncommitter", "git\tlog"]) {
+      const verdict = await plugin.hooks?.before_tool_call?.(before_info("terminal", { command }), ctx_for(state));
+      expect(verdict, command).toEqual({});
+    }
   });
 
   it("vetoes commit-tree hidden in a git alias and allows an innocent ls", async () => {
@@ -163,6 +203,15 @@ describe("gatekeeper plugin", () => {
     await plugin.hooks?.after_tool_call?.(after_info("run_tests", true, { filter: "test/one.test.ts" }), ctx_for(state));
     expect(state.get("tests_ok")).toBe(false);
     expect(state.get("dirty")).toBe(true);
+    await plugin.hooks?.after_tool_call?.(after_info("run_tests", true, { filter: " " }), ctx_for(state));
+    expect(state.get("tests_ok")).toBe(false);
+    expect(state.get("dirty")).toBe(true);
+    await plugin.hooks?.after_tool_call?.(after_info("run_tests", true, { filter: "" }), ctx_for(state));
+    expect(state.get("tests_ok")).toBe(true);
+    expect(state.get("dirty")).toBe(false);
+    await plugin.hooks?.after_tool_call?.(after_info("git_commit", false), ctx_for(state));
+    expect(state.get("commits")).toBe(0);
+    expect(state.get("dirty")).toBe(false);
   });
 
   it("marks dirty on failed writes and other writers (M-7)", async () => {
@@ -296,9 +345,18 @@ describe("gatekeeper plugin", () => {
     expect(files.out).toContain("committed.txt");
   });
 
-  it("commits dotenv templates, which are not secrets", async () => {
+  it("commits dotenv templates and basenames that only resemble secrets", async () => {
     const executor = commit_executor();
-    for (const template of [".env.example", ".env.sample", ".env.template"]) {
+    for (const template of [
+      ".env.example",
+      ".env.sample",
+      ".env.template",
+      ".ENV.EXAMPLE",
+      ".Env.Sample",
+      ".ENV.TEMPLATE",
+      "my_id_rsa.txt",
+      "env.production",
+    ]) {
       await writeFile(path.join(tmp_root, template), "API_KEY=\n");
       const result = await executor.execute(
         "git_commit",
@@ -329,13 +387,22 @@ describe("gatekeeper plugin", () => {
     const executor = commit_executor();
     await mkdir(path.join(tmp_root, "sub"));
     await mkdir(path.join(tmp_root, "nested"));
+    await mkdir(path.join(tmp_root, "keys"));
     await writeFile(path.join(tmp_root, "sub", ".env"), "SECRET=1\n");
     await writeFile(path.join(tmp_root, "nested", ".env"), "SECRET=2\n");
+    await writeFile(path.join(tmp_root, "keys", ".env"), "DIR-TREE-SECRET-MARKER\n");
+    await writeFile(path.join(tmp_root, "ok:name.txt"), "COLON-PATH-MARKER\n");
+    await symlink(path.join(tmp_root, "keys"), path.join(tmp_root, "keys-alias"));
     const cases: Array<{ paths: string[]; error: string }> = [
       { paths: [":(glob)*"], error: "invalid_path" },
       { paths: ["*"], error: "invalid_path" },
-      { paths: ["sub/"], error: "invalid_path" },
-      { paths: ["sub"], error: "invalid_path" },
+      { paths: ["notes?.txt"], error: "invalid_path" },
+      { paths: ["notes[0].txt"], error: "invalid_path" },
+      { paths: ["ok:name.txt"], error: "invalid_path: ok:name.txt" },
+      { paths: ["sub/"], error: "is not a file" },
+      { paths: ["sub"], error: "is not a file" },
+      { paths: ["keys-alias"], error: "is not a file" },
+      { paths: ["nested/.."], error: "resolves to work_dir" },
       { paths: ["nested/.env"], error: "secret_path" },
     ];
     for (const item of cases) {
@@ -347,6 +414,9 @@ describe("gatekeeper plugin", () => {
     expect(count.out.trim()).toBe("1");
     const staged = await git(tmp_root, ["diff", "--cached", "--name-only"]);
     expect(staged.out).not.toContain(".env");
+    const shown = await git(tmp_root, ["show", "--format=", "HEAD"]);
+    expect(shown.out).not.toContain("COLON-PATH-MARKER");
+    expect(shown.out).not.toContain("DIR-TREE-SECRET-MARKER");
   });
 
   it("refuses certificate and dotenv basenames, a whole-tree path, and an oversized path list", async () => {
@@ -363,6 +433,11 @@ describe("gatekeeper plugin", () => {
       { rel: "keys/ID_RSA", marker: "UPPER-RSA-SECRET-MARKER" },
       { rel: "keys/Server.PEM", marker: "UPPER-PEM-SECRET-MARKER" },
       { rel: "keys/id_rsa2", marker: "RSA2-SECRET-MARKER" },
+      { rel: ".ENV", marker: "UPPER-ENV-SECRET-MARKER" },
+      { rel: "keys/.Env.Production", marker: "MIXED-ENV-SECRET-MARKER" },
+      { rel: ".env.example.bak", marker: "ENV-BACKUP-SECRET-MARKER" },
+      { rel: "keys/id_dsa", marker: "DSA-SECRET-MARKER" },
+      { rel: "keys/id_ed25519.pub", marker: "ED25519-PUB-SECRET-MARKER" },
     ];
     for (const secret of secrets) {
       await writeFile(path.join(tmp_root, secret.rel), `${secret.marker}\n`);

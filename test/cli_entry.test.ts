@@ -6,7 +6,7 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSyn
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { afterEach, describe, expect, it } from "vitest";
-import { is_cli_entry } from "../src/cli.js";
+import { is_cli_entry, parse_args, run_cli } from "../src/cli.js";
 import { LICH_VERSION } from "../src/index.js";
 import { TMP_BASE } from "./helpers/tmp_base.js";
 
@@ -97,6 +97,56 @@ describe("is_cli_entry", () => {
         argv1: undefined,
       }),
     ).toBe(false);
+    expect(
+      is_cli_entry({
+        bun: false,
+        import_meta_main: undefined,
+        module_url: pathToFileURL(cli_path).href,
+        argv1: "",
+      }),
+    ).toBe(false);
+  });
+});
+
+describe("parse_args flag values", () => {
+  it("rejects a missing flag value and does not take the next flag as that value", () => {
+    const flags = [
+      "--work-dir",
+      "--model",
+      "--provider-kind",
+      "--base-url",
+      "--api-key-env",
+      "--theme",
+      "--profile",
+      "--system-prompt",
+      "--session-dir",
+      "--log-level",
+      "--max-turns",
+    ];
+    for (const flag of flags) {
+      expect(() => parse_args([flag]), flag).toThrow(`${flag} requires a value`);
+      expect(() => parse_args([flag, "--help"]), flag).toThrow(`${flag} requires a value`);
+    }
+  });
+
+  it("prints the package version for --version and usage when --help is also set", async () => {
+    const chunks: string[] = [];
+    const original = process.stdout.write.bind(process.stdout);
+    process.stdout.write = ((chunk: string | Uint8Array): boolean => {
+      chunks.push(typeof chunk === "string" ? chunk : Buffer.from(chunk).toString("utf8"));
+      return true;
+    }) as typeof process.stdout.write;
+    try {
+      expect(await run_cli(["--version"])).toBe(0);
+      expect(chunks.join("")).toBe(`${LICH_VERSION}\n`);
+      chunks.length = 0;
+      expect(await run_cli(["--help", "--version"])).toBe(0);
+    } finally {
+      process.stdout.write = original;
+    }
+    const text = chunks.join("");
+    expect(text).toMatch(/Usage:/);
+    expect(text).not.toBe(`${LICH_VERSION}\n`);
   });
 });
 

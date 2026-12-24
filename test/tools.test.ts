@@ -4,11 +4,15 @@ import { mkdir, mkdtemp, readFile, readdir, unlink, rmdir, writeFile } from "nod
 import type { Dirent } from "node:fs";
 import path from "node:path";
 import { write_text_atomic } from "../src/tools/atomic_write.js";
+import { clamp_int_arg } from "../src/tools/builtin/fetch_url.js";
+import { read_file_tool } from "../src/tools/builtin/read_file.js";
 import {
   assert_file_tool_access,
   clamp_output,
+  DEFAULT_MAX_OUTPUT_CHARS,
   optional_boolean_arg,
   optional_number_arg,
+  optional_string_arg,
   require_string_arg,
   resolve_safe_path,
   with_timeout,
@@ -139,7 +143,22 @@ describe("guard", () => {
     expect(optional_number_arg({ n: 7 }, "n", 1)).toBe(7);
     expect(optional_number_arg({ n: "x" }, "n", 1)).toBe(1);
     expect(optional_boolean_arg({ b: true }, "b", false)).toBe(true);
+    expect(optional_boolean_arg({ b: false }, "b", true)).toBe(false);
+    expect(optional_boolean_arg({ b: "true" }, "b", false)).toBe(false);
     expect(optional_boolean_arg({}, "b", false)).toBe(false);
+    expect(optional_number_arg({ n: Number.NaN }, "n", 8)).toBe(8);
+    expect(optional_number_arg({ n: Number.POSITIVE_INFINITY }, "n", 8)).toBe(8);
+    expect(optional_string_arg({ path: "" }, "path", ".")).toBe(".");
+    expect(optional_string_arg({ path: 1 }, "path", ".")).toBe(".");
+  });
+
+  it("clamp_int_arg floors into 1..max and ignores non-finite values", () => {
+    expect(clamp_int_arg({}, "n", 20, 100)).toBe(20);
+    expect(clamp_int_arg({ n: 0 }, "n", 20, 100)).toBe(1);
+    expect(clamp_int_arg({ n: 2.9 }, "n", 20, 100)).toBe(2);
+    expect(clamp_int_arg({ n: 101 }, "n", 20, 100)).toBe(100);
+    expect(clamp_int_arg({ n: "3" }, "n", 20, 100)).toBe(20);
+    expect(clamp_int_arg({ n: Number.NaN }, "n", 0, 100)).toBe(1);
   });
 
   it("clamp_output truncates via truncate_text", () => {
@@ -256,11 +275,41 @@ describe("executor", () => {
     expect(result.error).toBe("cancelled");
   });
 
+  it("maps an in-flight abort throw to cancelled", async () => {
+    const registry = new ToolRegistry();
+    const controller = new AbortController();
+    registry.register(make_tool("abort_boom", async () => {
+      controller.abort();
+      throw new Error("boom-after-abort");
+    }));
+    const executor = make_executor(registry);
+    const result = await executor.execute(
+      "abort_boom",
+      {},
+      { work_dir: tmp_root, env: {}, signal: controller.signal },
+    );
+    expect(result).toEqual({ ok: false, output: "", error: "cancelled" });
+  });
+
   it("format_result renders JSON on error and raw output otherwise", () => {
     const error_json = ToolExecutor.format_result({ ok: false, output: "", error: "bad" });
     expect(error_json.startsWith("{") === true).toBe(true);
     expect(error_json.includes("bad") === true).toBe(true);
     expect(ToolExecutor.format_result({ ok: true, output: "plain" })).toBe("plain");
+    expect(ToolExecutor.format_result({ ok: false, output: "partial", error: "" })).toBe("partial");
+    const noted = ToolExecutor.format_result({ ok: true, output: "kept", error: "note" });
+    expect(noted).toBe('{"ok":true,"output":"kept","error":"note"}');
+  });
+
+  it("clamps tool output at the shared cap and keeps the error", async () => {
+    const registry = new ToolRegistry();
+    const over = "z".repeat(DEFAULT_MAX_OUTPUT_CHARS + 3);
+    registry.register(make_tool("big", async () => ({ ok: false, output: over, error: "too big" })));
+    const executor = make_executor(registry);
+    const result = await executor.execute("big", {});
+    expect(result.ok).toBe(false);
+    expect(result.error).toBe("too big");
+    expect(result.output).toBe(`${"z".repeat(DEFAULT_MAX_OUTPUT_CHARS)}\n[... truncated, 3 chars omitted ...]`);
   });
 
   it("honors a tool-declared timeout_ms over the 30s default", async () => {
@@ -325,6 +374,69 @@ describe("read/write/edit", () => {
     expect(result.error).toBe("not_found: rw/absent.txt");
   });
 
+  it("read_file does not treat an unsearchable directory as a missing file", async () => {
+    const registry = new ToolRegistry();
+    register_builtin_tools(registry);
+    const executor = make_executor(registry);
+    await write_temp(tmp_root, "sealed/secret.txt", "SECRET_BODY");
+    await write_temp(tmp_root, "visible.txt", "shown");
+    const sealed = path.join(tmp_root, "sealed");
+    chmodSync(sealed, 0);
+    try {
+      const read = await executor.execute("read_file", { path: "sealed/secret.txt" });
+      expect(read.ok).toBe(false);
+      expect(read.output).toBe("");
+      expect(read.error?.startsWith("not_found")).toBe(false);
+      expect(read.error?.includes("EACCES")).toBe(true);
+      expect(read.error?.includes("SECRET_BODY")).toBe(false);
+      const listed = await executor.execute("list_dir", { path: ".", depth: 2 });
+      expect(listed.ok).toBe(true);
+      expect(listed.output).toContain("visible.txt");
+      expect(listed.output).not.toContain("SECRET_BODY");
+    } finally {
+      chmodSync(sealed, 0o755);
+    }
+    expect(await read_temp(tmp_root, "sealed/secret.txt")).toBe("SECRET_BODY");
+  });
+
+  it("writes an empty file and refuses a non-string body", async () => {
+    const registry = new ToolRegistry();
+    register_builtin_tools(registry);
+    const executor = make_executor(registry);
+    const cleared = await executor.execute("write_file", { path: "rw/empty.txt", content: "" });
+    expect(cleared).toEqual({ ok: true, output: "wrote 0 chars to rw/empty.txt" });
+    expect(await read_temp(tmp_root, "rw/empty.txt")).toBe("");
+    const rejected = await executor.execute("write_file", { path: "rw/not-written.txt", content: 0 });
+    expect(rejected).toEqual({ ok: false, output: "", error: "missing_arg: content" });
+    await expect(read_temp(tmp_root, "rw/not-written.txt")).rejects.toThrow();
+  });
+
+  it("returns no lines when the read window is empty or past the end", async () => {
+    const registry = new ToolRegistry();
+    register_builtin_tools(registry);
+    const executor = make_executor(registry);
+    await executor.execute("write_file", { path: "rw/window.txt", content: "one\ntwo\n" });
+    const zero_limit = await executor.execute("read_file", { path: "rw/window.txt", limit: 0 });
+    const past_end = await executor.execute("read_file", { path: "rw/window.txt", offset: 9, limit: 1 });
+    const from_zero = await executor.execute("read_file", { path: "rw/window.txt", offset: 0, limit: 1 });
+    expect(zero_limit).toEqual({ ok: true, output: "" });
+    expect(past_end).toEqual({ ok: true, output: "" });
+    expect(from_zero.output).toBe("one");
+  });
+
+  it("read_file keeps 256000 chars and truncates one past that cap", async () => {
+    const cap = 256_000;
+    const context = { work_dir: tmp_root, env: {} };
+    await write_temp(tmp_root, "rw/exact.txt", "a".repeat(cap));
+    const exact = await read_file_tool.execute({ path: "rw/exact.txt" }, context);
+    expect(exact.ok).toBe(true);
+    expect(exact.output).toBe("a".repeat(cap));
+    await write_temp(tmp_root, "rw/over.txt", "b".repeat(cap + 7));
+    const truncated = await read_file_tool.execute({ path: "rw/over.txt" }, context);
+    expect(truncated.ok).toBe(true);
+    expect(truncated.output).toBe(`${"b".repeat(cap)}\n[... truncated, 7 chars omitted ...]`);
+  });
+
   it("edit_file replaces a unique match", async () => {
     const registry = new ToolRegistry();
     register_builtin_tools(registry);
@@ -345,6 +457,58 @@ describe("read/write/edit", () => {
     const not_unique = await executor.execute("edit_file", { path: "edit/one.txt", old_string: "aaa", new_string: "q" });
     expect(not_unique.ok).toBe(false);
     expect(not_unique.error?.includes("old_string_not_unique (2 occurrences)")).toBe(true);
+  });
+
+  it("edit_file rejects a missing new_string and does not create a missing file", async () => {
+    const registry = new ToolRegistry();
+    register_builtin_tools(registry);
+    const executor = make_executor(registry);
+    await executor.execute("write_file", { path: "edit/keep.txt", content: "stay" });
+    const missing_new = await executor.execute("edit_file", { path: "edit/keep.txt", old_string: "stay" });
+    const numeric = await executor.execute("edit_file", { path: "edit/keep.txt", old_string: "stay", new_string: 0 });
+    const empty_old = await executor.execute("edit_file", {
+      path: "edit/keep.txt",
+      old_string: "",
+      new_string: "z",
+    });
+    await executor.execute("write_file", { path: "edit/stringy.txt", content: "x-x" });
+    const stringy = await executor.execute("edit_file", {
+      path: "edit/stringy.txt",
+      old_string: "x",
+      new_string: "z",
+      replace_all: "true",
+    });
+    expect(missing_new.error).toBe("missing_arg: new_string");
+    expect(numeric.error).toBe("missing_arg: new_string");
+    expect(empty_old.error).toBe("missing_arg: old_string");
+    expect(stringy.ok).toBe(false);
+    expect(stringy.error).toBe("old_string_not_unique (2 occurrences)");
+    expect(await read_temp(tmp_root, "edit/stringy.txt")).toBe("x-x");
+    const absent = await executor.execute("edit_file", {
+      path: "edit/absent.txt",
+      old_string: "a",
+      new_string: "b",
+    });
+    expect(absent.error).toBe("not_found: edit/absent.txt");
+    await expect(read_temp(tmp_root, "edit/absent.txt")).rejects.toMatchObject({ code: "ENOENT" });
+  });
+
+  it("does not replace a directory or return its contents as file text", async () => {
+    const registry = new ToolRegistry();
+    register_builtin_tools(registry);
+    const executor = make_executor(registry);
+    const secret = "DIR-SECRET-MARKER";
+    await write_temp(tmp_root, "blocked-dir/keep.txt", secret);
+    const written = await executor.execute("write_file", { path: "blocked-dir", content: "replaced" });
+    expect(written.ok).toBe(false);
+    expect(written.output).toBe("");
+    expect(written.error ?? "").not.toContain(secret);
+    expect(await read_temp(tmp_root, "blocked-dir/keep.txt")).toBe(secret);
+    const read = await executor.execute("read_file", { path: "blocked-dir" });
+    expect(read.ok).toBe(false);
+    expect(read.output).toBe("");
+    expect(read.error ?? "").not.toContain(secret);
+    expect(read.error ?? "").not.toContain("keep.txt");
   });
 
   it("write_file and edit_file replace by rename so the old inode keeps its bytes", async () => {
@@ -449,6 +613,46 @@ describe("list_dir", () => {
     expect(result.output.includes("node_modules")).toBe(false);
   });
 
+  it("lists directories before files and clamps depth into 1..4", async () => {
+    await write_temp(tmp_root, "order/aaa.txt", "local\n");
+    await write_temp(tmp_root, "order/m-dir/note.txt", "nested\n");
+    await write_temp(tmp_root, "depth/l1.txt", "x");
+    await write_temp(tmp_root, "depth/d1/l2.txt", "x");
+    await write_temp(tmp_root, "depth/d1/d2/l3.txt", "x");
+    await write_temp(tmp_root, "depth/d1/d2/d3/l4.txt", "x");
+    await write_temp(tmp_root, "depth/d1/d2/d3/d4/l5.txt", "x");
+    const registry = new ToolRegistry();
+    register_builtin_tools(registry);
+    const executor = make_executor(registry);
+    const shallow = await executor.execute("list_dir", { path: "order", depth: 1 });
+    expect(shallow.output.split("\n")).toEqual(["d m-dir/", "- aaa.txt (6 bytes)"]);
+    const depth_zero = await executor.execute("list_dir", { path: "depth", depth: 0 });
+    expect(depth_zero.output).toContain("l1.txt");
+    expect(depth_zero.output).not.toContain("l2.txt");
+    const over = await executor.execute("list_dir", { path: "depth", depth: 100 });
+    expect(over.output).toContain("l4.txt");
+    expect(over.output).not.toContain("l5.txt");
+  });
+
+  it("stops at 500 entries and reports the truncation", async () => {
+    const dir = path.join(tmp_root, "list-cap");
+    await mkdir(dir, { recursive: true });
+    for (let index = 0; index <= 500; index += 1) {
+      const name = `f-${String(index).padStart(3, "0")}.txt`;
+      await writeFile(path.join(dir, name), "x");
+    }
+    const registry = new ToolRegistry();
+    register_builtin_tools(registry);
+    const executor = make_executor(registry);
+    const result = await executor.execute("list_dir", { path: "list-cap", depth: 1 });
+    expect(result.ok).toBe(true);
+    const lines = result.output.split("\n");
+    expect(lines.at(-1)).toBe("(... truncated at 500 entries)");
+    expect(lines.filter((line) => line.startsWith("- f-"))).toHaveLength(500);
+    expect(result.output).toContain("f-000.txt");
+    expect(result.output).not.toContain("f-500.txt");
+  });
+
   it("skips .git, dist, and .cursor so their contents stay out of the listing and grep", async () => {
     await write_temp(tmp_root, "skip/keep.txt", "keep-marker\n");
     await write_temp(tmp_root, "skip/.git/config", "git-token-marker\n");
@@ -469,6 +673,26 @@ describe("list_dir", () => {
     expect(grepped.output).not.toContain("git-token-marker");
     expect(grepped.output).not.toContain("dist-marker");
     expect(grepped.output).not.toContain("cursor-marker");
+  });
+
+  it("skips .lich when listing or grepping a parent, including skills and config", async () => {
+    await write_temp(tmp_root, "ward/keep.txt", "keep-marker\n");
+    await write_temp(tmp_root, "ward/.lich/config.json", "config-secret-marker\n");
+    await write_temp(tmp_root, "ward/.lich/skills/note.md", "skill-secret-marker\n");
+    const registry = new ToolRegistry();
+    register_builtin_tools(registry);
+    const executor = make_executor(registry);
+    const listed = await executor.execute("list_dir", { path: "ward", depth: 4 });
+    expect(listed.ok).toBe(true);
+    expect(listed.output).toContain("keep.txt");
+    expect(listed.output).not.toContain(".lich");
+    expect(listed.output).not.toContain("config-secret-marker");
+    expect(listed.output).not.toContain("skill-secret-marker");
+    const grepped = await executor.execute("grep_files", { pattern: "marker", path: "ward" });
+    expect(grepped.ok).toBe(true);
+    expect(grepped.output).toContain("keep-marker");
+    expect(grepped.output).not.toContain("config-secret-marker");
+    expect(grepped.output).not.toContain("skill-secret-marker");
   });
 });
 
@@ -523,6 +747,32 @@ describe("terminal", () => {
     expect(result.error).toBe("timeout");
     expect(Date.now() - started < 5000).toBe(true);
   });
+
+  it("clamps a zero timeout_ms to a positive kill instead of the 60s default", async () => {
+    const started = Date.now();
+    const result = await terminal_tool.execute(
+      { command: "sleep 5", timeout_ms: 0 },
+      { work_dir: tmp_root, env: {} },
+    );
+    expect(result.ok).toBe(false);
+    expect(result.error).toBe("timeout");
+    expect(Date.now() - started < 3000).toBe(true);
+    const ignored = await terminal_tool.execute(
+      { command: "sleep 0.2", timeout_ms: "1" },
+      { work_dir: tmp_root, env: {} },
+    );
+    expect(ignored.ok).toBe(true);
+  });
+
+  it("caps stdout and stderr at 50000 chars before the 20000-char clamp", async () => {
+    const script = 'process.stdout.write("a".repeat(60000)); process.stderr.write("b".repeat(60000));';
+    const command = `${JSON.stringify(process.execPath)} -e ${JSON.stringify(script)}`;
+    const result = await terminal_tool.execute({ command }, { work_dir: tmp_root, env: {} });
+    expect(result.ok).toBe(true);
+    expect(result.output.startsWith("a".repeat(20000))).toBe(true);
+    expect(result.output).toContain("[... truncated, 80009 chars omitted ...]");
+    expect(result.output.includes("b")).toBe(false);
+  });
 });
 
 
@@ -544,6 +794,24 @@ describe("symlink confinement", () => {
     const listed = await executor.execute("list_dir", { path: "escape_link" });
     expect(listed.ok).toBe(false);
     expect(listed.error?.startsWith("path_escape")).toBe(true);
+  });
+
+  it("does not walk a directory symlink that points outside the ward", async () => {
+    const outside = await mkdtemp(path.join(TMP_BASE, "outside-alias-"));
+    outside_dirs.push(outside);
+    await writeFile(path.join(outside, "outside-secret.txt"), "leak\n", "utf8");
+    await mkdir(path.join(tmp_root, "ward-link"), { recursive: true });
+    symlinkSync(outside, path.join(tmp_root, "ward-link", "alias"));
+    await writeFile(path.join(tmp_root, "ward-link", "local.txt"), "inside\n", "utf8");
+    const registry = new ToolRegistry();
+    register_builtin_tools(registry);
+    const executor = make_executor(registry);
+    const listed = await executor.execute("list_dir", { path: "ward-link", depth: 4 });
+    expect(listed.ok).toBe(true);
+    expect(listed.output).toContain("- local.txt (");
+    expect(listed.output).toContain("- alias (");
+    expect(listed.output).not.toContain("d alias/");
+    expect(listed.output).not.toContain("outside-secret.txt");
   });
 
   it("rejects writing through a symlink leaf that points outside", async () => {
@@ -726,6 +994,51 @@ describe("forbidden file paths", () => {
     const env_local = await executor.execute("write_file", { path: ".env.local", content: "X=1\n" });
     expect(env_local.error?.startsWith("forbidden_path")).toBe(true);
   });
+
+  it("reads .env, refuses edits, and still writes names that only look similar", async () => {
+    await writeFile(path.join(tmp_root, ".env"), "DOTENV-SECRET-MARKER\n");
+    const registry = new ToolRegistry();
+    register_builtin_tools(registry);
+    const executor = make_executor(registry);
+    const read = await executor.execute("read_file", { path: ".env" });
+    expect(read.ok).toBe(true);
+    expect(read.output).toContain("DOTENV-SECRET-MARKER");
+    const edited = await executor.execute("edit_file", {
+      path: ".env",
+      old_string: "DOTENV-SECRET-MARKER",
+      new_string: "LEAKED",
+    });
+    expect(edited.ok).toBe(false);
+    expect(edited.error).toBe("forbidden_path: .env*");
+    expect(await read_temp(tmp_root, ".env")).toBe("DOTENV-SECRET-MARKER\n");
+    const suffix = await executor.execute("write_file", { path: "notes.env", content: "suffix-ok\n" });
+    expect(suffix.ok).toBe(true);
+    const word = await executor.execute("write_file", { path: ".environment", content: "word-ok\n" });
+    expect(word.ok).toBe(true);
+  });
+
+  it("applies the .lich allowlist after .. normalization", async () => {
+    const registry = new ToolRegistry();
+    register_builtin_tools(registry);
+    const executor = make_executor(registry);
+    const slipped = await executor.execute("write_file", {
+      path: ".lich/skills/../sessions/secret.jsonl",
+      content: "secret\n",
+    });
+    expect(slipped.ok).toBe(false);
+    expect(slipped.error).toBe("forbidden_path: .lich writes limited to skills/ and plugins/");
+    await expect(read_temp(tmp_root, ".lich/sessions/secret.jsonl")).rejects.toThrow();
+    const dotted = ".lich/skills/../config.json";
+    const read_dot = await executor.execute("read_file", { path: dotted });
+    expect(read_dot.ok).toBe(false);
+    expect(read_dot.error?.startsWith("forbidden_path: .lich/config.json")).toBe(true);
+    const normalized = await executor.execute("write_file", {
+      path: ".lich/plugins/../skills/ok.md",
+      content: "# ok\n",
+    });
+    expect(normalized.ok).toBe(true);
+    expect(await read_temp(tmp_root, ".lich/skills/ok.md")).toBe("# ok\n");
+  });
 });
 
 describe("grep_files", () => {
@@ -756,5 +1069,78 @@ describe("grep_files", () => {
     const bad = await executor.execute("grep_files", { pattern: "[unclosed", path: "grep2" });
     expect(bad.ok).toBe(false);
     expect(bad.error?.includes("invalid_regex")).toBe(true);
+  });
+
+  it("skips a file at the 1_000_000 byte cap and a NUL in the first 1000 bytes", async () => {
+    const huge = Buffer.alloc(1_000_000, 0x61);
+    Buffer.from("HUGE_MARKER\n").copy(huge);
+    const almost = Buffer.alloc(999_999, 0x61);
+    Buffer.from("ALMOST_MARKER\n").copy(almost);
+    const late = Buffer.concat([Buffer.alloc(1000, 0x61), Buffer.from([0]), Buffer.from("LATE_NUL_MARKER\n")]);
+    const early = Buffer.concat([Buffer.from([0]), Buffer.from("EARLY_NUL_MARKER\n")]);
+    await write_temp(tmp_root, "grep-size/huge.txt", huge);
+    await write_temp(tmp_root, "grep-size/almost.txt", almost);
+    await write_temp(tmp_root, "grep-nul/late.txt", late);
+    await write_temp(tmp_root, "grep-nul/early.dat", early);
+    const registry = new ToolRegistry();
+    register_builtin_tools(registry);
+    const executor = make_executor(registry);
+    const sized = await executor.execute("grep_files", {
+      pattern: "HUGE_MARKER|ALMOST_MARKER",
+      path: "grep-size",
+    });
+    expect(sized.output).toContain("ALMOST_MARKER");
+    expect(sized.output).not.toContain("HUGE_MARKER");
+    const nuls = await executor.execute("grep_files", {
+      pattern: "LATE_NUL_MARKER|EARLY_NUL_MARKER",
+      path: "grep-nul",
+    });
+    expect(nuls.output).toContain("LATE_NUL_MARKER");
+    expect(nuls.output).not.toContain("EARLY_NUL_MARKER");
+  });
+
+  it("matches a prefix glob, an exact name, and only the first star", async () => {
+    await write_temp(tmp_root, "grep-glob/pre.txt", "GLOB_MARKER\n");
+    await write_temp(tmp_root, "grep-glob/other.txt", "GLOB_MARKER\n");
+    await write_temp(tmp_root, "grep-glob/exact.txt", "GLOB_MARKER\n");
+    await write_temp(tmp_root, "grep-glob/note.md", "GLOB_MARKER\n");
+    await write_temp(tmp_root, "grep-glob/notes.md", "GLOB_MARKER\n");
+    await write_temp(tmp_root, "grep-glob/note.md.bak", "GLOB_MARKER\n");
+    await write_temp(tmp_root, "grep-glob/ab*c.txt", "GLOB_MARKER\n");
+    await write_temp(tmp_root, "grep-glob/axbxc.txt", "GLOB_MARKER\n");
+    await write_temp(tmp_root, "grep-glob/note.ts", "case_marker\n");
+    await write_temp(tmp_root, "grep-glob/Note.TS", "case_marker\n");
+    symlinkSync("pre.txt", path.join(tmp_root, "grep-glob", "alias.txt"));
+    const registry = new ToolRegistry();
+    register_builtin_tools(registry);
+    const executor = make_executor(registry);
+    const prefix = await executor.execute("grep_files", { pattern: "GLOB_MARKER", path: "grep-glob", glob: "pre*" });
+    expect(prefix.output).toContain("pre.txt");
+    expect(prefix.output).not.toContain("other.txt");
+    expect(prefix.output).not.toContain("alias.txt");
+    const scanned = await executor.execute("grep_files", { pattern: "GLOB_MARKER", path: "grep-glob" });
+    expect(scanned.output).toContain("pre.txt");
+    expect(scanned.output).not.toContain("alias.txt");
+    const both = await executor.execute("grep_files", { pattern: "GLOB_MARKER", path: "grep-glob", glob: "note*.md" });
+    expect(both.output).toContain("note.md:");
+    expect(both.output).toContain("notes.md:");
+    expect(both.output).not.toContain("note.md.bak");
+    const first_star = await executor.execute("grep_files", {
+      pattern: "GLOB_MARKER",
+      path: "grep-glob",
+      glob: "a*b*c.txt",
+    });
+    expect(first_star.output).toContain("ab*c.txt");
+    expect(first_star.output).not.toContain("axbxc.txt");
+    const lower = await executor.execute("grep_files", { pattern: "case_marker", path: "grep-glob", glob: "*.ts" });
+    expect(lower.output).toContain("note.ts");
+    expect(lower.output).not.toContain("Note.TS");
+    const missed = await executor.execute("grep_files", {
+      pattern: "GLOB_MARKER",
+      path: "grep-glob/other.txt",
+      glob: "pre*",
+    });
+    expect(missed.ok).toBe(true);
+    expect(missed.output).toBe("");
   });
 });

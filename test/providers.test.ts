@@ -77,6 +77,14 @@ function request_headers(request: CapturedRequest): Record<string, string> {
   return request.init.headers as Record<string, string>;
 }
 
+function restore_env(name: string, saved: string | undefined): void {
+  if (saved === undefined) {
+    delete process.env[name];
+  } else {
+    process.env[name] = saved;
+  }
+}
+
 function as_record(value: unknown): Record<string, unknown> {
   expect(value).toBeTypeOf("object");
   return value as Record<string, unknown>;
@@ -375,6 +383,186 @@ describe("openai compat provider", () => {
     await provider.chat([{ role: "user", content: "go" }], []);
     const [first_request] = requests;
     expect(first_request?.init.signal).toBeInstanceOf(AbortSignal);
+  });
+
+  it("treats only anchored reasoning model names as completion-token models", async () => {
+    const cases = [
+      { model: "O1-preview", completion: true },
+      { model: "gpt-5-mini", completion: true },
+      { model: "notgpt-5", completion: false },
+      { model: "gpt-4.1", completion: false },
+    ];
+    for (const entry of cases) {
+      const { fetch_fn, requests } = mock_fetch(() => ({ status: 200, body: OPENAI_OK_BODY }));
+      const provider = new OpenAICompatProvider(openai_config({ model: entry.model, fetch_fn }));
+      await provider.chat([{ role: "user", content: "hi" }], [], { max_tokens: 128, temperature: 0.4 });
+      const body = request_json(requests[0]!);
+      if (entry.completion === true) {
+        expect(body["max_completion_tokens"]).toBe(128);
+        expect(body["max_tokens"]).toBeUndefined();
+        expect(body["temperature"]).toBeUndefined();
+      } else {
+        expect(body["max_tokens"]).toBe(128);
+        expect(body["temperature"]).toBe(0.4);
+        expect(body["max_completion_tokens"]).toBeUndefined();
+      }
+    }
+  });
+
+  it("treats an empty arguments string as {} and drops JSON null", async () => {
+    const { fetch_fn } = mock_fetch(() => ({
+      status: 200,
+      body: {
+        choices: [
+          {
+            message: {
+              role: "assistant",
+              content: null,
+              tool_calls: [
+                { id: "c-empty", type: "function", function: { name: "list_dir", arguments: "" } },
+                { id: "c-null", type: "function", function: { name: "list_dir", arguments: "null" } },
+              ],
+            },
+            finish_reason: "tool_calls",
+          },
+        ],
+        usage: { prompt_tokens: 2, completion_tokens: 3 },
+      },
+    }));
+    const provider = new OpenAICompatProvider(openai_config({ fetch_fn }));
+    const result = await provider.chat([{ role: "user", content: "go" }], [SAMPLE_TOOL]);
+    expect(result.message.content).toBe("[unparseable tool arguments]");
+    expect(result.message.tool_calls).toEqual([{ id: "c-empty", name: "list_dir", args: {} }]);
+    expect(result.usage).toEqual({ prompt_tokens: 2, completion_tokens: 3, total_tokens: 5 });
+  });
+
+  it("keeps an explicit zero usage total and rejects a success body with no message", async () => {
+    const { fetch_fn } = mock_fetch(() => ({
+      status: 200,
+      body: {
+        choices: [{ message: { role: "assistant", content: "hi" }, finish_reason: "stop" }],
+        usage: { prompt_tokens: 4, completion_tokens: 1, total_tokens: 0 },
+      },
+    }));
+    const provider = new OpenAICompatProvider(openai_config({ fetch_fn }));
+    const kept = await provider.chat([{ role: "user", content: "go" }], []);
+    expect(kept.usage).toEqual({ prompt_tokens: 4, completion_tokens: 1, total_tokens: 0 });
+
+    const empty = mock_fetch(() => ({ status: 200, body: { choices: [] } }));
+    const empty_failure = await new OpenAICompatProvider(openai_config({ fetch_fn: empty.fetch_fn }))
+      .chat([{ role: "user", content: "go" }], [])
+      .catch((error: unknown) => error);
+    expect(empty_failure).toBeInstanceOf(ProviderError);
+    expect((empty_failure as ProviderError).kind).toBe("bad_request");
+
+    const missing_message = mock_fetch(() => ({ status: 200, body: { choices: [{ finish_reason: "stop" }] } }));
+    const missing = await new OpenAICompatProvider(openai_config({ fetch_fn: missing_message.fetch_fn }))
+      .chat([{ role: "user", content: "go" }], [])
+      .catch((error: unknown) => error);
+    expect(missing).toBeInstanceOf(ProviderError);
+    expect((missing as ProviderError).kind).toBe("bad_request");
+  });
+
+  it("sends OPENAI_API_KEY only on the well-known host", async () => {
+    const saved = process.env["OPENAI_API_KEY"];
+    const marker = "env-openai-marker";
+    process.env["OPENAI_API_KEY"] = marker;
+    try {
+      const official = mock_fetch(() => ({ status: 200, body: OPENAI_OK_BODY }));
+      await new OpenAICompatProvider(openai_config({ api_key: undefined, fetch_fn: official.fetch_fn })).chat(
+        [{ role: "user", content: "hi" }],
+        [],
+      );
+      expect(official.requests[0]?.url).toBe("https://api.openai.com/v1/chat/completions");
+      expect(request_headers(official.requests[0]!).authorization).toBe(`Bearer ${marker}`);
+
+      const folded = mock_fetch(() => ({ status: 200, body: OPENAI_OK_BODY }));
+      await new OpenAICompatProvider(
+        openai_config({ api_key: "", base_url: "https://API.OPENAI.COM/v1", fetch_fn: folded.fetch_fn }),
+      ).chat([{ role: "user", content: "hi" }], []);
+      expect(request_headers(folded.requests[0]!).authorization).toBe(`Bearer ${marker}`);
+
+      const default_port = mock_fetch(() => ({ status: 200, body: OPENAI_OK_BODY }));
+      await new OpenAICompatProvider(
+        openai_config({ api_key: undefined, base_url: "https://api.openai.com:443/v1", fetch_fn: default_port.fetch_fn }),
+      ).chat([{ role: "user", content: "hi" }], []);
+      expect(request_headers(default_port.requests[0]!).authorization).toBe(`Bearer ${marker}`);
+
+      const explicit = mock_fetch(() => ({ status: 200, body: OPENAI_OK_BODY }));
+      await new OpenAICompatProvider(openai_config({ api_key: "sk-explicit", fetch_fn: explicit.fetch_fn })).chat(
+        [{ role: "user", content: "hi" }],
+        [],
+      );
+      expect(request_headers(explicit.requests[0]!).authorization).toBe("Bearer sk-explicit");
+      expect(JSON.stringify(explicit.requests[0]).includes(marker)).toBe(false);
+
+      for (const base_url of [
+        "https://api.openai.com.evil.example/v1",
+        "https://user:pass@evil.example/v1",
+        "https://api.openai.com:8443/v1",
+      ]) {
+        const diverted = mock_fetch(() => ({ status: 200, body: OPENAI_OK_BODY }));
+        await new OpenAICompatProvider(
+          openai_config({ api_key: undefined, base_url, fetch_fn: diverted.fetch_fn }),
+        ).chat([{ role: "user", content: "hi" }], []);
+        const captured = diverted.requests[0];
+        expect(captured?.url).toBe(`${base_url}/chat/completions`);
+        expect(request_headers(captured!).authorization).toBeUndefined();
+        expect(JSON.stringify(captured).includes(marker)).toBe(false);
+      }
+    } finally {
+      restore_env("OPENAI_API_KEY", saved);
+    }
+  });
+
+  it("does not call fetch when the well-known host has no key, and a blank named env stays off a custom host", async () => {
+    const named = "LICH_OPENAI_NAMED_TEST";
+    const saved = { named: process.env[named], well: process.env["OPENAI_API_KEY"] };
+    delete process.env["OPENAI_API_KEY"];
+    delete process.env[named];
+    try {
+      const missing = mock_fetch(() => ({ status: 200, body: OPENAI_OK_BODY }));
+      const missing_error = await new OpenAICompatProvider(
+        openai_config({ api_key: undefined, fetch_fn: missing.fetch_fn }),
+      )
+        .chat([{ role: "user", content: "hi" }], [])
+        .catch((error: unknown) => error);
+      expect(missing_error).toBeInstanceOf(ProviderError);
+      expect(missing_error).toMatchObject({ kind: "auth", provider_name: "openai-main" });
+      expect(missing.requests).toHaveLength(0);
+
+      process.env["OPENAI_API_KEY"] = "";
+      const blank = mock_fetch(() => ({ status: 200, body: OPENAI_OK_BODY }));
+      const blank_error = await new OpenAICompatProvider(openai_config({ api_key: "", fetch_fn: blank.fetch_fn }))
+        .chat([{ role: "user", content: "hi" }], [])
+        .catch((error: unknown) => error);
+      expect(blank_error).toMatchObject({ kind: "auth" });
+      expect(blank.requests).toHaveLength(0);
+
+      process.env[named] = "";
+      process.env["OPENAI_API_KEY"] = "env-openai-marker";
+      const well_known = mock_fetch(() => ({ status: 200, body: OPENAI_OK_BODY }));
+      await new OpenAICompatProvider(openai_config({
+        api_key: undefined,
+        api_key_env: named,
+        fetch_fn: well_known.fetch_fn,
+      })).chat([{ role: "user", content: "hi" }], []);
+      expect(request_headers(well_known.requests[0]!).authorization).toBe("Bearer env-openai-marker");
+
+      const custom = mock_fetch(() => ({ status: 200, body: OPENAI_OK_BODY }));
+      await new OpenAICompatProvider(openai_config({
+        api_key: undefined,
+        api_key_env: named,
+        base_url: "http://127.0.0.1:9/v1",
+        fetch_fn: custom.fetch_fn,
+      })).chat([{ role: "user", content: "hi" }], []);
+      expect(custom.requests[0]?.url).toBe("http://127.0.0.1:9/v1/chat/completions");
+      expect(request_headers(custom.requests[0]!).authorization).toBeUndefined();
+      expect(JSON.stringify(request_headers(custom.requests[0]!)).includes("env-openai-marker")).toBe(false);
+    } finally {
+      restore_env(named, saved.named);
+      restore_env("OPENAI_API_KEY", saved.well);
+    }
   });
 });
 
@@ -800,5 +988,104 @@ describe("anthropic provider", () => {
         ],
       },
     ]);
+  });
+
+  it("clamps temperature to 1 when send_temperature is on", async () => {
+    const { fetch_fn, requests } = mock_fetch(() => ({
+      status: 200,
+      body: {
+        content: [{ type: "text", text: "ok" }],
+        stop_reason: "end_turn",
+        usage: { input_tokens: 1, output_tokens: 1 },
+      },
+    }));
+    const provider = new AnthropicProvider(anthropic_config({ fetch_fn, send_temperature: true }));
+    await provider.chat([{ role: "user", content: "hi" }], [], { temperature: 1.7, max_tokens: 32 });
+    expect(request_json(requests[0]!)["temperature"]).toBe(1);
+    await provider.chat([{ role: "user", content: "hi" }], [], { temperature: 0, max_tokens: 32 });
+    expect(request_json(requests[1]!)["temperature"]).toBe(0);
+  });
+
+  it("replays a redacted_thinking block verbatim and does not treat it as text", async () => {
+    const redacted_block = { type: "redacted_thinking", data: "opaque-blob" };
+    const { fetch_fn, requests } = mock_fetch(() => ({
+      status: 200,
+      body: {
+        content: [redacted_block, { type: "text", text: "done" }],
+        stop_reason: "end_turn",
+        usage: { input_tokens: 1, output_tokens: 1 },
+      },
+    }));
+    const provider = new AnthropicProvider(anthropic_config({ fetch_fn }));
+    const result = await provider.chat([{ role: "user", content: "go" }], []);
+    expect(result.message.content).toBe("done");
+    expect(result.message.content.includes("opaque-blob")).toBe(false);
+    expect(result.message.provider_content?.[0]).toEqual(redacted_block);
+    await provider.chat([{ role: "user", content: "go" }, result.message, { role: "user", content: "again" }], []);
+    const replay = as_array(request_json(requests[1]!)["messages"]);
+    const assistant_turn = as_record(replay[1]);
+    expect(as_array(assistant_turn["content"])[0]).toEqual(redacted_block);
+  });
+
+  it("reads ANTHROPIC_API_KEY when unset, rejects a blank key, and does not fall through a blank override", async () => {
+    const saved_key = process.env["ANTHROPIC_API_KEY"];
+    const named = "LICH_ANTHROPIC_NAMED_TEST";
+    const saved_named = process.env[named];
+    process.env["ANTHROPIC_API_KEY"] = "env-claude-marker";
+    delete process.env[named];
+    try {
+      const from_env = mock_fetch(() => ({
+        status: 200,
+        body: { content: [{ type: "text", text: "ok" }], stop_reason: "end_turn" },
+      }));
+      const provider = new AnthropicProvider({
+        kind: "anthropic",
+        name: "claude-env",
+        model: "claude-test",
+        fetch_fn: from_env.fetch_fn,
+      });
+      const result = await provider.chat([{ role: "user", content: "hi" }], []);
+      expect(result.message.content).toBe("ok");
+      expect(request_headers(from_env.requests[0]!)["x-api-key"]).toBe("env-claude-marker");
+
+      process.env["ANTHROPIC_API_KEY"] = "";
+      const blank = mock_fetch(() => ({ status: 200, body: {} }));
+      const blank_failure = await new AnthropicProvider(anthropic_config({ api_key: undefined, fetch_fn: blank.fetch_fn }))
+        .chat([{ role: "user", content: "hi" }], [])
+        .catch((error: unknown) => error);
+      expect(blank_failure).toBeInstanceOf(ProviderError);
+      expect((blank_failure as ProviderError).kind).toBe("auth");
+      expect(blank.requests).toHaveLength(0);
+
+      process.env[named] = "";
+      process.env["ANTHROPIC_API_KEY"] = "env-claude-marker";
+      const blank_named = mock_fetch(() => ({ status: 200, body: {} }));
+      const blank_named_failure = await new AnthropicProvider(anthropic_config({
+        api_key: undefined,
+        api_key_env: named,
+        fetch_fn: blank_named.fetch_fn,
+      })).chat([{ role: "user", content: "hi" }], []).catch((error: unknown) => error);
+      expect(blank_named_failure).toBeInstanceOf(ProviderError);
+      expect((blank_named_failure as ProviderError).kind).toBe("auth");
+      expect(blank_named.requests).toHaveLength(0);
+
+      process.env[named] = "named-claude-marker";
+      const explicit = mock_fetch(() => ({
+        status: 200,
+        body: { content: [{ type: "text", text: "ok" }], stop_reason: "end_turn" },
+      }));
+      await new AnthropicProvider(anthropic_config({
+        api_key: "explicit-claude",
+        api_key_env: named,
+        fetch_fn: explicit.fetch_fn,
+      })).chat([{ role: "user", content: "hi" }], []);
+      const explicit_headers = request_headers(explicit.requests[0]!);
+      expect(explicit_headers["x-api-key"]).toBe("explicit-claude");
+      expect(JSON.stringify(explicit_headers).includes("named-claude-marker")).toBe(false);
+      expect(JSON.stringify(explicit_headers).includes("env-claude-marker")).toBe(false);
+    } finally {
+      restore_env("ANTHROPIC_API_KEY", saved_key);
+      restore_env(named, saved_named);
+    }
   });
 });

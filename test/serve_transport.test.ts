@@ -224,6 +224,24 @@ describe("serve websocket transport", () => {
     expect(() => create_serve_server({ host: "0.0.0.0", boot_stdout: null })).toThrow(/loopback/);
   });
 
+  it("refuses a second start while the server is listening", async () => {
+    const server = create_serve_server({ port: 0, boot_stdout: null });
+    servers.push(server);
+    await server.start();
+    await expect(server.start()).rejects.toThrow(/already started/);
+  });
+
+  it("answers a plain HTTP GET with 404 and does not echo the boot token", async () => {
+    const server = create_serve_server({ port: 0, boot_stdout: null, token: "serve-http-token" });
+    servers.push(server);
+    const boot = await server.start();
+    const response = await fetch(`http://127.0.0.1:${boot.port}/health`);
+    expect(response.status).toBe(404);
+    const body = await response.text();
+    expect(body).toBe("");
+    expect(body).not.toContain(boot.token);
+  });
+
   it("rejects upgrades with a non-loopback Host header", async () => {
     const server = create_serve_server({ port: 0, boot_stdout: null, token: "host-check-token" });
     servers.push(server);
@@ -248,6 +266,48 @@ describe("serve websocket transport", () => {
     expect(prefix).toBe(401);
     const empty = await read_upgrade_status(boot.port, upgrade_request("", host));
     expect(empty).toBe(401);
+  });
+
+  it("rejects an equal-length token, a duplicate header, and a dotted loopback host", async () => {
+    const token = "secret-token-value";
+    const server = create_serve_server({ port: 0, boot_stdout: null, token });
+    servers.push(server);
+    const boot = await server.start();
+    const host = `127.0.0.1:${boot.port}`;
+    const same_length = `${token.slice(0, -1)}X`;
+    expect(same_length).toHaveLength(token.length);
+    expect(same_length === token).toBe(false);
+    const mismatch = await read_upgrade_status(
+      boot.port,
+      upgrade_head({ path: `/?token=${encodeURIComponent(same_length)}`, host }),
+    );
+    expect(mismatch).toBe(401);
+    const joined = await read_upgrade_status(
+      boot.port,
+      upgrade_head({
+        path: "/",
+        host,
+        headers: ["x-lich-token: nope-token-valueX", `x-lich-token: ${token}`],
+      }),
+    );
+    expect(joined).toBe(401);
+    const second_is_real = await read_upgrade_status(boot.port, upgrade_head({
+      path: "/",
+      host,
+      headers: ["x-lich-token: extra", `x-lich-token: ${token}`],
+    }));
+    expect(second_is_real).toBe(401);
+    const first_is_real = await read_upgrade_status(boot.port, upgrade_head({
+      path: "/",
+      host,
+      headers: [`x-lich-token: ${token}`, "x-lich-token: extra"],
+    }));
+    expect(first_is_real).toBe(401);
+    const dotted = await read_upgrade_status(
+      boot.port,
+      upgrade_head({ path: `/?token=${encodeURIComponent(token)}`, host: `localhost.:${boot.port}` }),
+    );
+    expect(dotted).toBe(403);
   });
 
   it("rejects a missing Host and hosts that are not exact loopback names", async () => {
@@ -601,6 +661,20 @@ function upgrade_request(token: string, host: string | undefined): string {
   return (
     `GET /?token=${encodeURIComponent(token)} HTTP/1.1\r\n` +
     host_line +
+    "Upgrade: websocket\r\n" +
+    "Connection: Upgrade\r\n" +
+    "Sec-WebSocket-Version: 13\r\n" +
+    `Sec-WebSocket-Key: ${WS_KEY}\r\n` +
+    "\r\n"
+  );
+}
+
+function upgrade_head(parts: { path: string; host: string; headers?: readonly string[] }): string {
+  const extra = (parts.headers ?? []).map((line) => `${line}\r\n`).join("");
+  return (
+    `GET ${parts.path} HTTP/1.1\r\n` +
+    `Host: ${parts.host}\r\n` +
+    extra +
     "Upgrade: websocket\r\n" +
     "Connection: Upgrade\r\n" +
     "Sec-WebSocket-Version: 13\r\n" +
