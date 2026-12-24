@@ -17,6 +17,8 @@
 - TUI `/resume`, after the launch transcript has already been written, opens a
   new transcript for the loaded history. The next turn is stored there instead
   of being appended onto the launch file without that history.
+- A tool whose `execute` throws before returning a promise no longer crashes
+  the process when its timeout later fires. The call fails and lich stays up.
 - Serve: the package ships `schemas/serve-protocol.schema.json`, a JSON Schema
   of the wire protocol generated from `src/serve/protocol.ts`, for non-TS
   clients (#144).
