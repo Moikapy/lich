@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- MCP stdio entries are refused when they pass inline code through `php -r`,
+  `perl -E`, or `node` / `bun` `-p` / `--print` (#203).
 - `lich serve` stays up when a client sends a WebSocket frame over the 1 MiB
   cap. That socket is closed and the error logged; other sessions keep running.
 - Context compression that returns an empty or blank summary no longer drops
