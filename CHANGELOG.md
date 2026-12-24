@@ -34,6 +34,10 @@
   only by case from the login Twitch puts on the PRIVMSG. A case-sensitive
   compare treated that echo as a viewer, so a channel allowlist answered it
   again and the bot replied to itself without stopping.
+- HTTP tools reject NAT64 (`64:ff9b::/96`, `64:ff9b:1::/48`), 6to4 (`2002::/16`),
+  and IPv4-translated (`::ffff:0:0:0/96`) addresses when the embedded IPv4 is
+  private, loopback, or link-local. `http://[64:ff9b::a9fe:a9fe]/` no longer
+  passes the SSRF guard on a NAT64 network.
 - HTTP tools drop credential headers (`Authorization`, `Cookie`, API keys) when
   a redirect leaves the request origin, so a 302 cannot forward a bearer token
   to another host. Same-origin redirects still send them.
