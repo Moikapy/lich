@@ -105,6 +105,7 @@ describe("S-2 SSRF helpers", () => {
       "::ffff:10.1.2.3",
       "::ffff:169.254.169.254",
       "fe80::1",
+      "febf::1",
       "fc00::1",
       "fd12:3456::1",
       "not-an-ip",
@@ -123,6 +124,7 @@ describe("S-2 SSRF helpers", () => {
       "64:ff9b::808:808",
       "2002:808:808::",
       "2001:4860:4860::8888",
+      "fe7f::1",
     ];
     for (const address of public_addrs) {
       expect(is_blocked_ip(address), address).toBe(false);
