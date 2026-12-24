@@ -12,6 +12,8 @@ import type { LookupFunction } from "node:net";
 
 const MAX_REDIRECTS = 5;
 const REDIRECT_STATUSES = new Set([301, 302, 303, 307, 308]);
+/** Statuses whose `Response` must have a null body, or the constructor throws. */
+const NULL_BODY_STATUSES = new Set([204, 205, 304]);
 
 /** Optional fetch override for tests; otherwise uses pinned http(s).request. */
 let fetch_override: typeof fetch | undefined;
@@ -277,7 +279,18 @@ function pinned_http_fetch(url: URL, ip: string, init: RequestInit): Promise<Res
       },
       (incoming) => {
         const status = incoming.statusCode ?? 0;
-        succeed(new Response(stream_response_body(incoming), { status, headers: incoming_headers(incoming) }));
+        // This runs in a socket callback: a throw here is an uncaught exception
+        // that exits the process, so a status Response refuses must reject.
+        try {
+          const body_stream = NULL_BODY_STATUSES.has(status) === true ? null : stream_response_body(incoming);
+          succeed(new Response(body_stream, { status, headers: incoming_headers(incoming) }));
+          if (body_stream === null) {
+            incoming.resume();
+          }
+        } catch (error) {
+          fail(error instanceof Error ? error : new Error(String(error)));
+          incoming.destroy();
+        }
       },
     );
     req.on("error", fail);

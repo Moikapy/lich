@@ -247,6 +247,51 @@ describe("S-2 SSRF helpers", () => {
       restore_private_url_env(saved);
     }
   });
+
+  it("survives bodiless and invalid statuses on the pinned path", async () => {
+    const saved = process.env["LICH_ALLOW_PRIVATE_URLS"];
+    process.env["LICH_ALLOW_PRIVATE_URLS"] = "1";
+    const server = createServer((request, response) => {
+      response.writeHead(Number((request.url ?? "").slice(1)));
+      response.end();
+    });
+    const base = `http://127.0.0.1:${await listen_local(server)}`;
+    try {
+      for (const status of [204, 205, 304]) {
+        const response = await safe_fetch(`${base}/${status}`);
+        expect(response.status).toBe(status);
+        expect(await response.text()).toBe("");
+      }
+      await expect(safe_fetch(`${base}/999`)).rejects.toThrow();
+    } finally {
+      server.closeAllConnections();
+      await new Promise<void>((resolve) => {
+        server.close(() => resolve());
+      });
+      restore_private_url_env(saved);
+    }
+  });
+
+  it("fails the body read when the peer closes mid-body", async () => {
+    const saved = process.env["LICH_ALLOW_PRIVATE_URLS"];
+    process.env["LICH_ALLOW_PRIVATE_URLS"] = "1";
+    const server = createServer((_request, response) => {
+      response.writeHead(200, { "content-type": "text/plain", "content-length": "1000" });
+      response.write("hello");
+      setTimeout(() => response.destroy(), 20);
+    });
+    const base = `http://127.0.0.1:${await listen_local(server)}`;
+    try {
+      const response = await safe_fetch(`${base}/`);
+      await expect(response.text()).rejects.toThrow();
+    } finally {
+      server.closeAllConnections();
+      await new Promise<void>((resolve) => {
+        server.close(() => resolve());
+      });
+      restore_private_url_env(saved);
+    }
+  });
 });
 
 function listen_local(server: Server): Promise<number> {
