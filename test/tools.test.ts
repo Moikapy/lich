@@ -180,6 +180,22 @@ describe("guard", () => {
       process.off("unhandledRejection", on_rejection);
     }
   });
+
+  it("with_timeout resolves a factory that returns a non-promise and clears the timer", async () => {
+    const rejections: unknown[] = [];
+    const on_rejection = (error: unknown): void => {
+      rejections.push(error);
+    };
+    process.on("unhandledRejection", on_rejection);
+    try {
+      const factory = ((_signal: AbortSignal) => "kept") as unknown as (signal: AbortSignal) => Promise<string>;
+      await expect(with_timeout(factory, 30, "sync-return")).resolves.toBe("kept");
+      await new Promise((resolve) => setTimeout(resolve, 80));
+      expect(rejections).toEqual([]);
+    } finally {
+      process.off("unhandledRejection", on_rejection);
+    }
+  });
 });
 
 describe("registry", () => {
@@ -244,6 +260,32 @@ describe("executor", () => {
     const result = await executor.execute("boom", {});
     expect(result.ok).toBe(false);
     expect(result.error).toBe("kaboom");
+  });
+
+  it("returns a failed result when a tool throws before returning a promise", async () => {
+    const rejections: unknown[] = [];
+    const on_rejection = (error: unknown): void => {
+      rejections.push(error);
+    };
+    process.on("unhandledRejection", on_rejection);
+    const registry = new ToolRegistry();
+    registry.register({
+      name: "sync_boom",
+      description: "throws before returning a promise",
+      parameters: { type: "object" },
+      timeout_ms: 40,
+      execute: (() => {
+        throw new Error("sync boom");
+      }) as Tool["execute"],
+    });
+    try {
+      const result = await make_executor(registry).execute("sync_boom", {});
+      expect(result).toEqual({ ok: false, output: "", error: "sync boom" });
+      await new Promise((resolve) => setTimeout(resolve, 80));
+      expect(rejections).toEqual([]);
+    } finally {
+      process.off("unhandledRejection", on_rejection);
+    }
   });
 
   it("returns cancelled for pre-aborted context", async () => {
@@ -670,6 +712,70 @@ describe("symlink confinement", () => {
     expect(await read_temp(tmp_root, ".env")).toBe("TOKEN=hardlink-env\n");
     const skill = await executor.execute("write_file", { path: ".lich/skills/hardlink-ok.md", content: "# ok\n" });
     expect(skill.ok).toBe(true);
+  });
+
+  it("hides identity hardlinks from walks and refuses to edit them", async () => {
+    await write_temp(tmp_root, ".lich/config.json", '{"api_key":"sk-walk-secret"}\n');
+    await write_temp(tmp_root, ".lich/profiles/team/soul.md", "walk-soul\n");
+    await write_temp(tmp_root, "hardlink-walk/plain.txt", "plain-ok\n");
+    await write_temp(tmp_root, "hardlink-walk/twin.txt", "twin-ok\n");
+    linkSync(path.join(tmp_root, ".lich", "config.json"), path.join(tmp_root, "hardlink-walk", "walk_notes.json"));
+    linkSync(path.join(tmp_root, ".lich", "profiles", "team", "soul.md"), path.join(tmp_root, "hardlink-walk", "walk_soul.md"));
+    linkSync(path.join(tmp_root, "hardlink-walk", "twin.txt"), path.join(tmp_root, "hardlink-walk", "twin_alias.txt"));
+    const registry = new ToolRegistry();
+    register_builtin_tools(registry);
+    const executor = make_executor(registry);
+
+    const edited = await executor.execute("edit_file", {
+      path: "hardlink-walk/walk_notes.json",
+      old_string: "sk-walk-secret",
+      new_string: "pwned",
+    });
+    expect(edited.ok).toBe(false);
+    expect(edited.error?.startsWith("forbidden_path: .lich/config.json")).toBe(true);
+    expect(edited.error).not.toContain("sk-walk-secret");
+    const soul_edit = await executor.execute("edit_file", {
+      path: "hardlink-walk/walk_soul.md",
+      old_string: "walk-soul",
+      new_string: "pwned",
+    });
+    expect(soul_edit.ok).toBe(false);
+    expect(soul_edit.error?.startsWith("forbidden_path: .lich/profiles")).toBe(true);
+    expect(soul_edit.error).not.toContain("walk-soul");
+
+    const listed = await executor.execute("list_dir", { path: "hardlink-walk", depth: 1 });
+    expect(listed.ok).toBe(true);
+    expect(listed.output).toContain("plain.txt");
+    expect(listed.output).toContain("twin.txt");
+    expect(listed.output).toContain("twin_alias.txt");
+    expect(listed.output).not.toContain("walk_notes.json");
+    expect(listed.output).not.toContain("walk_soul.md");
+
+    const grepped = await executor.execute("grep_files", {
+      pattern: "sk-walk-secret|walk-soul|plain-ok|twin-ok",
+      path: "hardlink-walk",
+    });
+    expect(grepped.ok).toBe(true);
+    expect(grepped.output).toContain("plain-ok");
+    expect(grepped.output).toContain("twin-ok");
+    expect(grepped.output).not.toContain("sk-walk-secret");
+    expect(grepped.output).not.toContain("walk-soul");
+    expect(grepped.output).not.toContain("walk_notes.json");
+    expect(grepped.output).not.toContain("walk_soul.md");
+
+    const usage = await executor.execute("disk_usage", { path: "hardlink-walk" });
+    if (usage.error !== "du_unavailable") {
+      expect(usage.ok).toBe(true);
+      expect(usage.output).toContain("plain.txt");
+      expect(usage.output).not.toContain("walk_notes.json");
+      expect(usage.output).not.toContain("walk_soul.md");
+    }
+
+    const twin = await executor.execute("read_file", { path: "hardlink-walk/twin_alias.txt" });
+    expect(twin.ok).toBe(true);
+    expect(twin.output).toBe("twin-ok\n");
+    expect(await read_temp(tmp_root, ".lich/config.json")).toContain("sk-walk-secret");
+    expect(await read_temp(tmp_root, ".lich/profiles/team/soul.md")).toBe("walk-soul\n");
   });
 });
 

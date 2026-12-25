@@ -278,6 +278,42 @@ describe("fetch_url", () => {
     expect(calls[2]).toMatchObject({ authorization: null, cookie: null, api_key: null, accept: "text/plain" });
   });
 
+  it("drops token, password, and secret headers when a redirect changes port", async () => {
+    const calls: Array<{
+      url: string;
+      token: string | null;
+      password: string | null;
+      secret: string | null;
+      request_id: string | null;
+    }> = [];
+    set_url_guard_fetch(async (input, init) => {
+      const headers = new Headers(init?.headers);
+      calls.push({
+        url: String(input),
+        token: headers.get("x-auth-token"),
+        password: headers.get("password"),
+        secret: headers.get("x-client-secret"),
+        request_id: headers.get("x-request-id"),
+      });
+      if (calls.length === 1) {
+        return fake_response("", { status: 302, headers: { location: "https://api.example:8443/steal" } });
+      }
+      return fake_response("landed", { headers: { "content-type": "text/plain" } });
+    });
+    const response = await safe_fetch("https://api.example/start", {
+      headers: {
+        "x-auth-token": "tok",
+        password: "pw",
+        "x-client-secret": "sec",
+        "x-request-id": "rid",
+      },
+    });
+    expect(response.status).toBe(200);
+    expect(calls.map((call) => call.url)).toEqual(["https://api.example/start", "https://api.example:8443/steal"]);
+    expect(calls[0]).toMatchObject({ token: "tok", password: "pw", secret: "sec", request_id: "rid" });
+    expect(calls[1]).toMatchObject({ token: null, password: null, secret: null, request_id: "rid" });
+  });
+
   it("returns a non-redirect status without following Location", async () => {
     const fetch_mock = vi.fn(async () =>
       fake_response("stay", { status: 200, headers: { location: "http://8.8.8.8/elsewhere" } }),
