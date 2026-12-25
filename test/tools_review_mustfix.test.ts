@@ -122,6 +122,8 @@ describe("S-2 SSRF helpers", () => {
       "::ffff:808:808",
       "64:ff9b::808:808",
       "2002:808:808::",
+      "2002:5db8:d822::",
+      "::ffff:0:808:808",
       "2001:4860:4860::8888",
     ];
     for (const address of public_addrs) {
@@ -145,6 +147,16 @@ describe("S-2 SSRF helpers", () => {
       "2002:7f00:1::",
       "2002:a9fe:a9fe::1",
       "2002:0a00:1::",
+      "2002:c0a8:101::",
+      "2002:ac10:1::",
+      "2002:6440:1::",
+      "2002:e000:1::",
+      "64:ff9b::c0a8:101",
+      "64:ff9b::ac10:1",
+      "64:ff9b::6440:1",
+      "64:ff9b::e000:1",
+      "::ffff:0:c0a8:101",
+      "::ffff:0:ac10:1",
     ];
     for (const address of blocked) {
       expect(is_blocked_ip(address), address).toBe(true);

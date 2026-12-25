@@ -441,12 +441,14 @@ describe("gatekeeper plugin", () => {
     await writeFile(path.join(tmp_root, ".lich", "skills", "note.md"), "keep\n");
     await link(path.join(tmp_root, ".env"), path.join(tmp_root, "innocent.txt"));
     await link(path.join(tmp_root, ".lich", "config.json"), path.join(tmp_root, "public.json"));
+    await link(path.join(tmp_root, ".lich", "profiles", "home.json"), path.join(tmp_root, "soul.json"));
     await symlink(path.join(tmp_root, ".env"), path.join(tmp_root, "alias.envlink"));
     const blocked = [
       ".lich/config.json",
       ".lich/profiles/home.json",
       "alias.envlink",
       "public.json",
+      "soul.json",
     ];
     for (const rel of blocked) {
       const result = await executor.execute("git_commit", { message: "leak", paths: [rel] }, { work_dir: tmp_root, env: {} });
