@@ -157,6 +157,8 @@ describe("S-2 SSRF helpers", () => {
       "64:ff9b::e000:1",
       "::ffff:0:c0a8:101",
       "::ffff:0:ac10:1",
+      "::ffff:0:6440:1",
+      "::ffff:0:e000:1",
     ];
     for (const address of blocked) {
       expect(is_blocked_ip(address), address).toBe(true);
