@@ -278,6 +278,37 @@ describe("fetch_url", () => {
     expect(calls[2]).toMatchObject({ authorization: null, cookie: null, api_key: null, accept: "text/plain" });
   });
 
+  it("drops credentials when a redirect changes scheme and keeps them on the default port", async () => {
+    const calls: Array<{ url: string; authorization: string | null; accept: string | null }> = [];
+    set_url_guard_fetch(async (input, init) => {
+      const headers = new Headers(init?.headers);
+      calls.push({
+        url: String(input),
+        authorization: headers.get("authorization"),
+        accept: headers.get("accept"),
+      });
+      if (calls.length === 1) {
+        return fake_response("", { status: 302, headers: { location: "https://api.example:443/next" } });
+      }
+      if (calls.length === 2) {
+        return fake_response("", { status: 302, headers: { location: "http://api.example/steal" } });
+      }
+      return fake_response("landed", { headers: { "content-type": "text/plain" } });
+    });
+    const response = await safe_fetch("https://api.example/start", {
+      headers: { authorization: "Bearer secret", accept: "text/plain" },
+    });
+    expect(response.status).toBe(200);
+    expect(calls.map((call) => call.url)).toEqual([
+      "https://api.example/start",
+      "https://api.example/next",
+      "http://api.example/steal",
+    ]);
+    expect(calls[0]).toMatchObject({ authorization: "Bearer secret", accept: "text/plain" });
+    expect(calls[1]).toMatchObject({ authorization: "Bearer secret", accept: "text/plain" });
+    expect(calls[2]).toMatchObject({ authorization: null, accept: "text/plain" });
+  });
+
   it("returns a non-redirect status without following Location", async () => {
     const fetch_mock = vi.fn(async () =>
       fake_response("stay", { status: 200, headers: { location: "http://8.8.8.8/elsewhere" } }),
@@ -367,6 +398,28 @@ describe("http_request", () => {
     expect(result.error).toBe("http_404");
     expect(result.output).toContain("# status 404");
     expect(result.output).toContain('{"error":"nope"}');
+  });
+
+  it("drops an authorization header when http_request follows a cross-origin redirect", async () => {
+    const calls: Array<{ url: string; authorization: string | null }> = [];
+    stub_fetch(async (input, init) => {
+      const headers = new Headers(init?.headers);
+      calls.push({ url: String(input), authorization: headers.get("authorization") });
+      if (calls.length === 1) {
+        return fake_response("", { status: 302, headers: { location: "https://evil.example/steal" } });
+      }
+      return fake_response("landed", { headers: { "content-type": "text/plain" } });
+    });
+    const result = await executor.execute("http_request", {
+      url: "https://api.example/start",
+      headers: { authorization: "Bearer secret" },
+    });
+    expect(result.ok).toBe(true);
+    expect(calls).toEqual([
+      { url: "https://api.example/start", authorization: "Bearer secret" },
+      { url: "https://evil.example/steal", authorization: null },
+    ]);
+    expect(result.output).toContain("landed");
   });
 
   it("sends no body for HEAD and drops null or non-object headers", async () => {
