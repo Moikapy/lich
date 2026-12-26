@@ -145,10 +145,15 @@ describe("S-2 SSRF helpers", () => {
       "2002:7f00:1::",
       "2002:a9fe:a9fe::1",
       "2002:0a00:1::",
+      "64:ff9b::10.0.0.1",
+      "64:ff9b::192.168.1.1",
+      "64:ff9b::169.254.169.254",
+      "::ffff:0:10.0.0.1",
     ];
     for (const address of blocked) {
       expect(is_blocked_ip(address), address).toBe(true);
     }
+    expect(is_blocked_ip("64:ff9b::8.8.8.8")).toBe(false);
   });
 
   it("rejects NAT64 metadata literals before connect", async () => {
@@ -159,6 +164,8 @@ describe("S-2 SSRF helpers", () => {
     await expect(resolve_public_ip("64:ff9b::7f00:1")).rejects.toThrow(/blocked_url/);
     await expect(resolve_public_ip("2002:a9fe:a9fe::")).rejects.toThrow(/blocked_url/);
     await expect(resolve_public_ip("64:ff9b::808:808")).resolves.toBe("64:ff9b::808:808");
+    await expect(resolve_public_ip("[64:ff9b::169.254.169.254]")).rejects.toThrow(/blocked_url/);
+    await expect(resolve_public_ip("64:ff9b::8.8.8.8")).resolves.toBe("64:ff9b::8.8.8.8");
   });
 
   it("rejects mapped loopback and CGNAT literals before DNS", async () => {
@@ -282,6 +289,37 @@ describe("S-2 SSRF helpers", () => {
       expect(failed.ok).toBe(false);
       expect(failed.error).toBe("http_500");
       await wait_until(() => closed.fail);
+    } finally {
+      server.closeAllConnections();
+      await new Promise<void>((resolve) => {
+        server.close(() => resolve());
+      });
+      restore_private_url_env(saved);
+    }
+  });
+
+  it("cancels an unfinished image body that fetch_url refuses", async () => {
+    const saved = process.env["LICH_ALLOW_PRIVATE_URLS"];
+    process.env["LICH_ALLOW_PRIVATE_URLS"] = "1";
+    let closed = false;
+    const server = createServer((request, response) => {
+      response.writeHead(200, { "content-type": "image/png" });
+      response.write("PNG_SECRET_BYTES");
+      request.on("close", () => {
+        closed = true;
+      });
+    });
+    const base = `http://127.0.0.1:${await listen_local(server)}`;
+    try {
+      const image = await fetch_url_tool.execute(
+        { url: `${base}/pic.png` },
+        { work_dir: process.cwd(), env: {} },
+      );
+      expect(image.ok).toBe(false);
+      expect(image.output).toBe("");
+      expect(image.error).toBe("unsupported_content_type: image/png");
+      expect(image.error).not.toContain("PNG_SECRET_BYTES");
+      await wait_until(() => closed);
     } finally {
       server.closeAllConnections();
       await new Promise<void>((resolve) => {

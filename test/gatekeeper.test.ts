@@ -474,6 +474,23 @@ describe("gatekeeper plugin", () => {
     expect(skill.out).toBe("keep\n");
   });
 
+  it("refuses symlink aliases that resolve onto identity files", async () => {
+    const executor = commit_executor();
+    await mkdir(path.join(tmp_root, ".lich", "profiles"), { recursive: true });
+    await mkdir(path.join(tmp_root, "nest"), { recursive: true });
+    await writeFile(path.join(tmp_root, ".lich", "config.json"), "{\"api_key\":\"sk-symlink-commit\"}\n");
+    await writeFile(path.join(tmp_root, ".lich", "profiles", "home.json"), "{\"api_key\":\"sk-profile-commit\"}\n");
+    await symlink(path.join(tmp_root, ".lich", "config.json"), path.join(tmp_root, "nest", "config_alias.json"));
+    await symlink(path.join(tmp_root, ".lich", "profiles", "home.json"), path.join(tmp_root, "soul_alias.json"));
+    for (const rel of ["nest/config_alias.json", "soul_alias.json"]) {
+      const result = await executor.execute("git_commit", { message: "leak", paths: [rel] }, { work_dir: tmp_root, env: {} });
+      expect(result.ok).toBe(false);
+      expect(result.error).toBe(`secret_path: ${rel}`);
+    }
+    const leaked = await git(tmp_root, ["grep", "-I", "-n", "sk-symlink-commit\\|sk-profile-commit", "HEAD"]);
+    expect(leaked.out).toBe("");
+  });
+
   it("does not run an executable post-commit hook", async () => {
     const marker = path.join(tmp_root, "hook-ran");
     const hook = path.join(tmp_root, ".git", "hooks", "post-commit");

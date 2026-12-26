@@ -43,6 +43,8 @@ class FakeSocket {
   close_count = 0;
   /** When set, PRIVMSG sends throw, as a WebSocket does after close. */
   fail_privmsg = false;
+  /** When set, PONG sends throw, as a WebSocket does after close. */
+  fail_pong = false;
   onopen: (() => void) | null = null;
   onmessage: ((event: { data: unknown }) => void) | null = null;
   onclose: ((event?: { code?: number }) => void) | null = null;
@@ -57,6 +59,9 @@ class FakeSocket {
 
   send(data: string): void {
     if (this.fail_privmsg === true && data.startsWith("PRIVMSG ") === true) {
+      throw new Error("socket closed");
+    }
+    if (this.fail_pong === true && data.startsWith("PONG ") === true) {
       throw new Error("socket closed");
     }
     this.sent.push(data);
@@ -348,6 +353,37 @@ describe("twitch inbound", () => {
       await wait_for(() => handled === true);
       await new Promise((resolve) => setTimeout(resolve, 0));
       expect(rejections).toEqual([]);
+      socket.emit("PING :tmi.twitch.tv\r\n");
+      await settle();
+      expect(socket.sent).toContain("PONG :tmi.twitch.tv");
+      expect(rejections).toEqual([]);
+    } finally {
+      process.off("unhandledRejection", on_rejection);
+      await adapter.stop();
+    }
+  });
+
+  it("stays up when a PONG send throws on a closed socket", async () => {
+    remember_env();
+    process.env.LICH_TWITCH_OAUTH_TOKEN = "fixture-twitch-token";
+    process.env.LICH_TWITCH_NICK = "lichbot";
+    process.env.LICH_TWITCH_CHANNELS = "lobby";
+    vi.stubGlobal("WebSocket", FakeSocket);
+    const adapter = create_twitch_adapter(adapter_params(async () => "unused"));
+    await adapter.start();
+    const socket = await wait_for_socket(0);
+    socket.fail_pong = true;
+    const rejections: unknown[] = [];
+    const on_rejection = (error: unknown): void => {
+      rejections.push(error);
+    };
+    process.on("unhandledRejection", on_rejection);
+    try {
+      socket.emit("PING :tmi.twitch.tv\r\n");
+      await settle();
+      expect(rejections).toEqual([]);
+      expect(socket.sent).not.toContain("PONG :tmi.twitch.tv");
+      socket.fail_pong = false;
       socket.emit("PING :tmi.twitch.tv\r\n");
       await settle();
       expect(socket.sent).toContain("PONG :tmi.twitch.tv");

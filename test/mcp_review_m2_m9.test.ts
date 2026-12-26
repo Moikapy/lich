@@ -165,6 +165,104 @@ describe("bun stdio EPIPE", () => {
       process.off("unhandledRejection", on_rejection);
     }
   });
+
+  it("a rejected stdin flush does not become an unhandled rejection", async () => {
+    const rejections: unknown[] = [];
+    const on_rejection = (error: unknown): void => {
+      rejections.push(error);
+    };
+    process.on("unhandledRejection", on_rejection);
+    try {
+      const child = bun_pipes_child({
+        stdin: {
+          write() {
+            return 1;
+          },
+          flush() {
+            return Promise.reject(new Error("EPIPE: broken pipe, flush"));
+          },
+        },
+        stdout: quiet_stream(),
+        stderr: quiet_stream(),
+        kill() {
+          return undefined;
+        },
+      });
+      const pending = child.read_line();
+      child.write_line("{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"ping\"}");
+      await expect(pending).resolves.toBeUndefined();
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      expect(rejections).toEqual([]);
+      expect(child.failed()).toBe("mcp closed the pipe");
+    } finally {
+      process.off("unhandledRejection", on_rejection);
+    }
+  });
+
+  it("a sync stdin write throw closes the pipe", async () => {
+    const child = bun_pipes_child({
+      stdin: {
+        write() {
+          throw new Error("sync write");
+        },
+        flush() {
+          return 1;
+        },
+      },
+      stdout: quiet_stream(),
+      stderr: quiet_stream(),
+      kill() {
+        return undefined;
+      },
+    });
+    const pending = child.read_line();
+    child.write_line("{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"ping\"}");
+    await expect(pending).resolves.toBeUndefined();
+    expect(child.failed()).toBe("mcp closed the pipe");
+  });
+
+  it("a stderr stream error does not close the pipe", async () => {
+    const rejections: unknown[] = [];
+    const on_rejection = (error: unknown): void => {
+      rejections.push(error);
+    };
+    process.on("unhandledRejection", on_rejection);
+    let stdout_controller: ReadableStreamDefaultController<Uint8Array> | undefined;
+    const stdout = new ReadableStream<Uint8Array>({
+      start(controller) {
+        stdout_controller = controller;
+      },
+    });
+    const stderr = new ReadableStream<Uint8Array>({
+      pull(controller) {
+        controller.error(new Error("stderr broke"));
+      },
+    });
+    try {
+      const child = bun_pipes_child({
+        stdin: {
+          write() {
+            return 1;
+          },
+          flush() {
+            return 1;
+          },
+        },
+        stdout,
+        stderr,
+        kill() {
+          return undefined;
+        },
+      });
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      expect(rejections).toEqual([]);
+      expect(child.failed()).toBeUndefined();
+      stdout_controller?.enqueue(new TextEncoder().encode("kept-line\n"));
+      await expect(child.read_line()).resolves.toBe("kept-line");
+    } finally {
+      process.off("unhandledRejection", on_rejection);
+    }
+  });
 });
 
 describe("mcp metadata bounds (M-9)", () => {
