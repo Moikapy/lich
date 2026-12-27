@@ -16,6 +16,7 @@ import {
 import { ToolExecutor } from "../src/tools/executor.js";
 import { default_tool_context, ToolRegistry } from "../src/tools/registry.js";
 import { builtin_toolset, register_builtin_tools } from "../src/tools/builtin/index.js";
+import { grep_files_tool } from "../src/tools/builtin/grep_files.js";
 import { scrub_spawn_env, terminal_tool } from "../src/tools/builtin/terminal.js";
 import type { Tool, ToolContext, ToolResult } from "../src/tools/types.js";
 import { TMP_BASE } from "./helpers/tmp_base.js";
@@ -756,5 +757,27 @@ describe("grep_files", () => {
     const bad = await executor.execute("grep_files", { pattern: "[unclosed", path: "grep2" });
     expect(bad.ok).toBe(false);
     expect(bad.error?.includes("invalid_regex")).toBe(true);
+  });
+
+  it("returns cancelled for an aborted walk or file search and does not leak matches", async () => {
+    await write_temp(tmp_root, "grep-abort/secret.txt", "ABORT_SECRET_MARKER\n");
+    const live = await grep_files_tool.execute(
+      { pattern: "ABORT_SECRET_MARKER", path: "grep-abort" },
+      { work_dir: tmp_root, env: {} },
+    );
+    expect(live.ok).toBe(true);
+    expect(live.output).toContain("ABORT_SECRET_MARKER");
+    const controller = new AbortController();
+    controller.abort();
+    const walked = await grep_files_tool.execute(
+      { pattern: "ABORT_SECRET_MARKER", path: "grep-abort" },
+      { work_dir: tmp_root, env: {}, signal: controller.signal },
+    );
+    expect(walked).toEqual({ ok: false, output: "", error: "cancelled" });
+    const file = await grep_files_tool.execute(
+      { pattern: "ABORT_SECRET_MARKER", path: "grep-abort/secret.txt" },
+      { work_dir: tmp_root, env: {}, signal: controller.signal },
+    );
+    expect(file).toEqual({ ok: false, output: "", error: "cancelled" });
   });
 });

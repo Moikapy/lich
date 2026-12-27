@@ -513,6 +513,44 @@ describe("run_conversation", () => {
     expect(events.some((event) => event.type === "compress_start" || event.type === "compress_end")).toBe(false);
   });
 
+  it("backs off after a short over-budget history so later turns still skip compression", async () => {
+    const pad = "z".repeat(2000);
+    const seed: Message[] = Array.from({ length: 8 }, (_unused, index) => ({
+      role: "user" as const,
+      content: `recent-${index} ${pad}`,
+    }));
+    const emitter = new AgentEmitter();
+    const events: AgentEventBody[] = [];
+    emitter.on((event) => events.push(event));
+    let compress_calls = 0;
+    let chat_calls = 0;
+    const chat: ChatFn = async (messages) => {
+      const system_message = messages[0];
+      if (system_message?.role === "system" && system_message.content.includes("compress")) {
+        compress_calls += 1;
+        return result("should-not-run");
+      }
+      chat_calls += 1;
+      return result("again", [{ id: `c${chat_calls}`, name: "noop", args: {} }]);
+    };
+    const deps: LoopDeps = {
+      chat,
+      tools: make_tool_runner("ok").runner,
+      definitions: () => [],
+      emitter,
+    };
+
+    await run_conversation(deps, seed, {
+      max_turns: 4,
+      context_budget_tokens: 50,
+      compress_threshold: 0.5,
+    });
+
+    expect(chat_calls).toBe(4);
+    expect(compress_calls).toBe(0);
+    expect(events.some((event) => event.type === "compress_start" || event.type === "compress_end")).toBe(false);
+  });
+
   it("seeds system prompt only when missing, replaces when different", async () => {
     const seen: Message[][] = [];
     const chat: ChatFn = async (messages) => {

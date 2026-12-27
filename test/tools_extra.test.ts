@@ -145,6 +145,19 @@ describe("fetch_url", () => {
     expect(result.error).toBe("http_404");
   });
 
+  it("does not follow a 302 with no Location and drops the redirect body", async () => {
+    const fetch_mock = vi.fn(async () =>
+      fake_response("REDIRECT_SECRET_BODY", { status: 302, headers: { "content-type": "text/plain" } }),
+    );
+    stub_fetch(fetch_mock);
+    const result = await executor.execute("fetch_url", { url: "https://example.com/start" });
+    expect(result.ok).toBe(false);
+    expect(result.error).toBe("http_302");
+    expect(result.output).toBe("");
+    expect(result.output.includes("REDIRECT_SECRET_BODY")).toBe(false);
+    expect(fetch_mock).toHaveBeenCalledTimes(1);
+  });
+
   it("rejects image and octet-stream content types", async () => {
     stub_fetch(
       vi.fn(async () => fake_response("bytes", { headers: { "content-type": "image/png" } })),

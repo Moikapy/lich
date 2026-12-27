@@ -129,6 +129,21 @@ describe("S-2 SSRF helpers", () => {
     }
   });
 
+  it("blocks IPv4-compatible IPv6 literals, including a public IPv4 in ::/96", () => {
+    const blocked = ["::127.0.0.1", "::7f00:1", "::10.0.0.1", "0:0:0:0:0:0:10.0.0.1", "::8.8.8.8"];
+    for (const address of blocked) {
+      expect(is_blocked_ip(address), address).toBe(true);
+    }
+  });
+
+  it("rejects an IPv4-compatible loopback literal before DNS", async () => {
+    if (private_urls_allowed() === true) {
+      return;
+    }
+    await expect(resolve_public_ip("::127.0.0.1")).rejects.toThrow(/blocked_url/);
+    await expect(resolve_public_ip("[::7f00:1]")).rejects.toThrow(/blocked_url/);
+  });
+
   it("blocks transition addresses that embed a private IPv4", () => {
     const blocked = [
       "::ffff:7f00:1",
