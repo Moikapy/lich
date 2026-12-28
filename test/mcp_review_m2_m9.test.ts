@@ -1,10 +1,11 @@
 /**
  * Review M-2 / M-3 / M-8 / M-9 coverage for the MCP client.
  */
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { create_line_queue } from "../src/mcp/mcp_lines.js";
 import type { LineChild } from "../src/mcp/mcp_child.js";
 import { bun_pipes_child } from "../src/mcp/mcp_stdio_bun.js";
+import { node_line_child } from "../src/mcp/mcp_stdio_node.js";
 import { stdio_pipe } from "../src/mcp/mcp_pipe.js";
 import { MCP_NAME_MAX, MCP_SCHEMA_JSON_MAX, parse_tools } from "../src/mcp/mcp_result.js";
 import { content_text } from "../src/mcp/mcp_content.js";
@@ -238,6 +239,29 @@ describe("mcp metadata bounds (M-9)", () => {
     await expect(waiting).resolves.toBeUndefined();
     await expect(queue.read()).resolves.toBeUndefined();
   });
+
+  it.skipIf(process.versions.bun !== undefined)(
+    "marks the Node pipe closed when stdin is written after the child exits",
+    async () => {
+      const rejections: unknown[] = [];
+      const on_rejection = (error: unknown): void => {
+        rejections.push(error);
+      };
+      process.on("unhandledRejection", on_rejection);
+      const child = node_line_child(process.execPath, ["-e", "process.exit(0)"]);
+      try {
+        await expect(child.read_line()).resolves.toBeUndefined();
+        child.write_line("after-exit");
+        await vi.waitFor(() => {
+          expect(child.failed()).toBe("mcp closed the pipe");
+        });
+        expect(rejections).toEqual([]);
+      } finally {
+        child.stop();
+        process.off("unhandledRejection", on_rejection);
+      }
+    },
+  );
 
   it("clamps tool error text from content_text", () => {
     const huge = "e".repeat(8000);

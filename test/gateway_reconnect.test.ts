@@ -175,6 +175,26 @@ describe("discord reconnect", () => {
     await adapter.stop();
   });
 
+  it("stops on the remaining fatal close codes and does not reconnect", async () => {
+    for (const code of [4004, 4011, 4012, 4013, 4014]) {
+      remember_env();
+      process.env.LICH_DISCORD_BOT_TOKEN = "fixture-discord-token";
+      vi.stubGlobal("WebSocket", FakeSocket);
+      FakeSocket.sockets = [];
+      sleep_state.delays.length = 0;
+      const adapter = create_discord_adapter(adapter_params());
+      await adapter.start();
+      const socket = await wait_for_socket(0);
+      socket.server_close(code);
+      await settle();
+      expect(sleep_state.delays, String(code)).toEqual([]);
+      expect(FakeSocket.sockets, String(code)).toHaveLength(1);
+      await adapter.stop();
+      restore_env();
+      vi.unstubAllGlobals();
+    }
+  });
+
   it("resets backoff after READY and climbs when the session never identifies", async () => {
     remember_env();
     process.env.LICH_DISCORD_BOT_TOKEN = "fixture-discord-token";

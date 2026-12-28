@@ -528,6 +528,30 @@ describe("serve websocket transport", () => {
     }
   });
 
+  it("rejects a new upgrade with 503 while stop() is closing clients", async () => {
+    const token = "shutdown-token-value";
+    const server = create_serve_server({ port: 0, boot_stdout: null, token });
+    servers.push(server);
+    const boot = await server.start();
+    const held = await open_raw_upgrade(boot.port, boot.token);
+    const stopped = server.stop();
+    try {
+      await vi.waitFor(
+        async () => {
+          const status = await read_upgrade_status(
+            boot.port,
+            upgrade_request(boot.token, `127.0.0.1:${boot.port}`),
+          );
+          expect(status).toBe(503);
+        },
+        { timeout: 2000 },
+      );
+    } finally {
+      held.destroy();
+      await stopped;
+    }
+  });
+
   it("stays up when a client sends a frame over the payload cap", async () => {
     const crashes: string[] = [];
     const on_uncaught = (error: Error): void => {
@@ -638,6 +662,44 @@ function read_upgrade_status(port: number, head: string): Promise<number> {
       const status = /^HTTP\/1\.1 (\d+)/.exec(buf)?.[1];
       if (status !== undefined) {
         finish(Number(status));
+      }
+    });
+    socket.on("error", (error: Error) => {
+      if (settled === true) {
+        return;
+      }
+      settled = true;
+      clearTimeout(timer);
+      reject(error);
+    });
+  });
+}
+
+/** Finish the upgrade and keep the socket open without answering a close frame. */
+function open_raw_upgrade(port: number, token: string): Promise<ReturnType<typeof net_connect>> {
+  return new Promise((resolve, reject) => {
+    const socket = net_connect({ host: "127.0.0.1", port }, () => {
+      socket.write(upgrade_request(token, `127.0.0.1:${port}`));
+    });
+    let buf = "";
+    let settled = false;
+    const timer = setTimeout(() => {
+      if (settled === true) {
+        return;
+      }
+      settled = true;
+      socket.destroy();
+      reject(new Error("raw upgrade timeout"));
+    }, 5000);
+    socket.on("data", (chunk: Buffer) => {
+      if (settled === true) {
+        return;
+      }
+      buf += chunk.toString("utf8");
+      if (buf.includes("\r\n\r\n") === true && buf.startsWith("HTTP/1.1 101") === true) {
+        settled = true;
+        clearTimeout(timer);
+        resolve(socket);
       }
     });
     socket.on("error", (error: Error) => {

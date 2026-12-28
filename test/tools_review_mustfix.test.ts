@@ -16,6 +16,7 @@ import {
   set_url_guard_fetch,
 } from "../src/tools/url_guard.js";
 import { fetch_url_tool } from "../src/tools/builtin/fetch_url.js";
+import { http_request_tool } from "../src/tools/builtin/http_request.js";
 import { scrub_spawn_env } from "../src/tools/builtin/terminal.js";
 import { read_clamped_text } from "../src/tools/read_clamped.js";
 import { grep_files_tool } from "../src/tools/builtin/grep_files.js";
@@ -93,10 +94,15 @@ describe("S-2 SSRF helpers", () => {
   it("blocks CGNAT, shared-space, multicast, and IPv4-mapped loopback", () => {
     const blocked = [
       "0.0.0.0",
+      "10.255.255.255",
       "172.16.0.1",
       "172.31.255.255",
       "100.64.0.1",
       "100.127.255.255",
+      "169.254.0.0",
+      "169.254.255.255",
+      "192.168.0.0",
+      "192.168.255.255",
       "224.0.0.1",
       "255.255.255.255",
       "::",
@@ -105,6 +111,7 @@ describe("S-2 SSRF helpers", () => {
       "::ffff:10.1.2.3",
       "::ffff:169.254.169.254",
       "fe80::1",
+      "febf:ffff::1",
       "fc00::1",
       "fd12:3456::1",
       "not-an-ip",
@@ -113,10 +120,16 @@ describe("S-2 SSRF helpers", () => {
       expect(is_blocked_ip(address), address).toBe(true);
     }
     const public_addrs = [
+      "9.255.255.255",
+      "11.0.0.1",
       "172.15.255.255",
       "172.32.0.1",
       "100.63.0.1",
       "100.128.0.1",
+      "169.253.255.255",
+      "169.255.0.0",
+      "192.167.255.255",
+      "192.169.0.0",
       "223.0.0.1",
       "::ffff:8.8.8.8",
       "::ffff:808:808",
@@ -306,6 +319,13 @@ describe("S-2 SSRF helpers", () => {
         expect(await response.text()).toBe("");
       }
       await expect(safe_fetch(`${base}/999`)).rejects.toThrow();
+      const empty = await http_request_tool.execute(
+        { url: `${base}/204` },
+        { work_dir: process.cwd(), env: {} },
+      );
+      expect(empty.ok).toBe(true);
+      expect(empty.output).toContain("# status 204");
+      expect(empty.output.endsWith("\n")).toBe(true);
     } finally {
       server.closeAllConnections();
       await new Promise<void>((resolve) => {

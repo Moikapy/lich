@@ -310,6 +310,40 @@ describe("gatekeeper plugin", () => {
     }
   });
 
+  it("reports git_add_failed and leaves HEAD unchanged when the index cannot be written", async () => {
+    const executor = commit_executor();
+    await writeFile(path.join(tmp_root, "note.txt"), "content\n");
+    await rm(path.join(tmp_root, ".git", "index"), { force: true });
+    await mkdir(path.join(tmp_root, ".git", "index"));
+    const result = await executor.execute(
+      "git_commit",
+      { message: "m", paths: ["note.txt"] },
+      { work_dir: tmp_root, env: {} },
+    );
+    expect(result.ok).toBe(false);
+    expect(result.error?.startsWith("git_add_failed:")).toBe(true);
+    expect((await git(tmp_root, ["rev-list", "--count", "HEAD"])).out.trim()).toBe("1");
+  });
+
+  it("reports git_commit_failed when add succeeds but there is nothing new to commit", async () => {
+    const executor = commit_executor();
+    await writeFile(path.join(tmp_root, "note.txt"), "content\n");
+    const first = await executor.execute(
+      "git_commit",
+      { message: "add note", paths: ["note.txt"] },
+      { work_dir: tmp_root, env: {} },
+    );
+    expect(first.ok).toBe(true);
+    const second = await executor.execute(
+      "git_commit",
+      { message: "again", paths: ["note.txt"] },
+      { work_dir: tmp_root, env: {} },
+    );
+    expect(second.ok).toBe(false);
+    expect(second.error?.startsWith("git_commit_failed:")).toBe(true);
+    expect((await git(tmp_root, ["rev-list", "--count", "HEAD"])).out.trim()).toBe("2");
+  });
+
   it("refuses to commit when HEAD is unreachable (unborn branch, A3)", async () => {
     const fresh = await fixture_dir("unborn-");
     await git(fresh, ["init"]);
