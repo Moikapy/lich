@@ -429,6 +429,48 @@ describe("Agent with plugins", () => {
     expect(tool_message?.role === "tool" && tool_message.content).toContain("blocked_by_plugin: nope");
     expect(fetch_script.count()).toBe(2);
   });
+
+  it("keeps git_commit fail-closed unless LICH_ALLOW_SELF_COMMIT is exactly 1", async () => {
+    const work_dir = await make_temp_dir();
+    const saved = process.env["LICH_ALLOW_SELF_COMMIT"];
+    const run_commit = async (value: string | undefined): Promise<string> => {
+      if (value === undefined) {
+        delete process.env["LICH_ALLOW_SELF_COMMIT"];
+      } else {
+        process.env["LICH_ALLOW_SELF_COMMIT"] = value;
+      }
+      const fetch_script = scripted_fetch((call_count) => {
+        if (call_count === 1) {
+          return completion_body(tool_call_body("t1", "git_commit", { message: "m", paths: ["a.txt"] }), "tool_calls");
+        }
+        return completion_body({ role: "assistant", content: "done" }, "stop");
+      });
+      const agent = await create_agent_with_plugins({
+        ...base_config(work_dir, fetch_script.fetch_fn),
+        tools_enabled: "all",
+        max_turns: 3,
+      });
+      try {
+        const result = await agent.run({ input: "commit" });
+        const tool_message = result.messages.find((message) => message.role === "tool");
+        return tool_message?.role === "tool" ? tool_message.content : "";
+      } finally {
+        agent.close();
+      }
+    };
+    try {
+      expect(await run_commit(undefined)).toContain("self_commit_disabled");
+      expect(await run_commit("true")).toContain("self_commit_disabled");
+      expect(await run_commit("1 ")).toContain("self_commit_disabled");
+      expect(await run_commit("1")).toContain("tests_not_ok");
+    } finally {
+      if (saved === undefined) {
+        delete process.env["LICH_ALLOW_SELF_COMMIT"];
+      } else {
+        process.env["LICH_ALLOW_SELF_COMMIT"] = saved;
+      }
+    }
+  });
 });
 
 describe("per-run ToolContext plumbing", () => {

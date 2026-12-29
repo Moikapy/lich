@@ -489,6 +489,47 @@ describe("gatekeeper plugin", () => {
     await expect(access(marker)).rejects.toThrow();
   });
 
+  it("ignores a repo core.hooksPath that would run pre-commit and post-commit", async () => {
+    const marker = path.join(tmp_root, "custom-hook-ran");
+    const hooks_dir = path.join(tmp_root, ".githooks");
+    await mkdir(hooks_dir);
+    await git(tmp_root, ["config", "core.hooksPath", ".githooks"]);
+    await writeFile(path.join(hooks_dir, "pre-commit"), "#!/bin/sh\nexit 1\n");
+    await writeFile(path.join(hooks_dir, "post-commit"), `#!/bin/sh\ntouch ${JSON.stringify(marker)}\n`);
+    await chmod(path.join(hooks_dir, "pre-commit"), 0o755);
+    await chmod(path.join(hooks_dir, "post-commit"), 0o755);
+    await writeFile(path.join(tmp_root, "committed.txt"), "content");
+    const result = await commit_executor().execute(
+      "git_commit",
+      { message: "add committed", paths: ["committed.txt"] },
+      { work_dir: tmp_root, env: {} },
+    );
+    expect(result.ok).toBe(true);
+    await expect(access(marker)).rejects.toThrow();
+    const count = await git(tmp_root, ["rev-list", "--count", "HEAD"]);
+    expect(count.out.trim()).toBe("2");
+  });
+
+  it("commits only the named paths when another file is already staged", async () => {
+    await writeFile(path.join(tmp_root, "committed.txt"), "keep\n");
+    await writeFile(path.join(tmp_root, "extra.txt"), "STAGED_SECRET_MARKER\n");
+    const staged = await git(tmp_root, ["add", "--", "extra.txt"]);
+    expect(staged.code).toBe(0);
+    const result = await commit_executor().execute(
+      "git_commit",
+      { message: "add committed", paths: ["committed.txt"] },
+      { work_dir: tmp_root, env: {} },
+    );
+    expect(result.ok).toBe(true);
+    const files = await git(tmp_root, ["show", "--name-only", "--format=", "HEAD"]);
+    expect(files.out).toContain("committed.txt");
+    expect(files.out).not.toContain("extra.txt");
+    const shown = await git(tmp_root, ["show", "--format=", "HEAD"]);
+    expect(shown.out).not.toContain("STAGED_SECRET_MARKER");
+    const cached = await git(tmp_root, ["diff", "--cached", "--name-only"]);
+    expect(cached.out).toContain("extra.txt");
+  });
+
   it("kills a live git child when the tool signal aborts", async () => {
     const pid_file = path.join(tmp_root, "filter.pid");
     await writeFile(path.join(tmp_root, "slow.txt"), "x");
