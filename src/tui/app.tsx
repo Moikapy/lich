@@ -142,6 +142,7 @@ function use_agent_run(
   const history_ref = useRef<readonly Message[]>(initial_history ?? []);
   const session_ref = useRef<SessionHandle | undefined>(session);
   const controller_ref = useRef<AbortController | undefined>(undefined);
+  const running_ref = useRef(false);
 
   const adopt_session = useCallback((handle: SessionHandle): void => {
     session_ref.current = handle;
@@ -160,6 +161,12 @@ function use_agent_run(
 
   const start_message_run = useCallback(
     (text: string): void => {
+      // Phase becomes busy only after render. Ignore a second submit until this
+      // turn finishes so two runs cannot share history_ref and the transcript.
+      if (running_ref.current === true) {
+        return;
+      }
+      running_ref.current = true;
       add_blocks([{ role: "user", label: theme.user_label, lines: [text] }]);
       set_state((current) => ({ ...current, phase: "thinking", active_tool: undefined }));
       const controller = new AbortController();
@@ -182,6 +189,7 @@ function use_agent_run(
           set_state((current) => ({ ...current, phase: "idle" }));
         })
         .finally(() => {
+          running_ref.current = false;
           if (controller_ref.current === controller) {
             controller_ref.current = undefined;
           }

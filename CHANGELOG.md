@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- TUI: a second Enter before the input row marks itself busy no longer starts
+  another turn on the same transcript. Overlapping turns interleaved user and
+  assistant lines in the session file.
 - File tools refuse hard links to `.lich/config.json` and files under
   `.lich/profiles/`, not only their real paths.
 - `fetch_url` and `http_request` stream the response body. A huge or unfinished
