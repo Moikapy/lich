@@ -146,7 +146,7 @@ describe("parse_args flag values", () => {
     }
     const text = chunks.join("");
     expect(text).toMatch(/Usage:/);
-    expect(text).not.toBe(`${LICH_VERSION}\n`);
+    expect(text).not.toContain(LICH_VERSION);
   });
 });
 

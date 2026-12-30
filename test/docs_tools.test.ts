@@ -223,11 +223,10 @@ describe("docs_read", () => {
     );
     expect(negative.output).toBe(first_line);
     const fractional = await docs_read_tool.execute(
-      { path: "guide/gateway.md", offset: 2.9, limit: 1.9 },
+      { path: "guide/gateway.md", offset: 3.9, limit: 1.9 },
       context,
     );
-    expect(fractional.output).toBe("# lich doc: guide/gateway.md\n");
-    expect(fractional.output).not.toContain("webhook adapter");
+    expect(fractional.output).toBe(`# lich doc: guide/gateway.md\n${adapter_line}`);
     for (const limit of [0, -2]) {
       const one_line = await docs_read_tool.execute(
         { path: "guide/gateway.md", offset: 3, limit },
