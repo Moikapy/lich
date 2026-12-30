@@ -7,6 +7,7 @@ import { register_builtin_tools } from "../src/tools/builtin/index.js";
 import { TMP_BASE } from "./helpers/tmp_base.js";
 import { ToolExecutor } from "../src/tools/executor.js";
 import { ToolRegistry } from "../src/tools/registry.js";
+import { compose_abort_signal } from "../src/tools/builtin/fetch_url.js";
 import { http_request_tool } from "../src/tools/builtin/http_request.js";
 import { is_blocked_ip, reset_url_guard_fetch, safe_fetch, set_url_guard_fetch } from "../src/tools/url_guard.js";
 
@@ -126,6 +127,22 @@ afterAll(async () => {
   await iter_rm(tmp_root);
 });
 
+describe("compose_abort_signal", () => {
+  it("aborts when the caller signal aborts, even with a long timeout", () => {
+    const caller = new AbortController();
+    const combined = compose_abort_signal(50, caller.signal);
+    expect(combined.aborted).toBe(false);
+    caller.abort();
+    expect(combined.aborted).toBe(true);
+  });
+
+  it("starts aborted when the caller signal is already aborted", () => {
+    const caller = new AbortController();
+    caller.abort();
+    expect(compose_abort_signal(50, caller.signal).aborted).toBe(true);
+  });
+});
+
 describe("fetch_url", () => {
   it("returns status header, html marker, and clamped body", async () => {
     stub_fetch(vi.fn(async () =>
@@ -182,7 +199,13 @@ describe("fetch_url", () => {
   it("blocks loopback, link-local, and private URLs before fetch", async () => {
     const fetch_mock = vi.fn(async () => fake_response("nope"));
     stub_fetch(fetch_mock);
-    for (const url of ["http://127.0.0.1/", "http://169.254.169.254/latest", "http://10.0.0.1/", "http://[::1]/"]) {
+    for (const url of [
+      "http://127.0.0.1/",
+      "http://169.254.169.254/latest",
+      "http://10.0.0.1/",
+      "http://[::1]/",
+      "http://[fe80::1]/",
+    ]) {
       const result = await executor.execute("fetch_url", { url });
       expect(result.ok).toBe(false);
       expect(result.error?.startsWith("blocked_url")).toBe(true);
@@ -243,6 +266,47 @@ describe("fetch_url", () => {
     });
     await expect(safe_fetch("http://1.1.1.1/loop")).rejects.toThrow(/too_many_redirects/);
     expect(calls).toHaveLength(5);
+  });
+
+  it("drops a POST body and cross-origin credentials on 301, 303, and 308", async () => {
+    for (const status of [301, 303, 308]) {
+      const hops: Array<{ url: string; method: string; body: unknown; authorization: string | null }> = [];
+      set_url_guard_fetch(async (input, init) => {
+        hops.push({
+          url: String(input),
+          method: String(init?.method ?? "GET"),
+          body: init?.body,
+          authorization: new Headers(init?.headers).get("authorization"),
+        });
+        if (hops.length === 1) {
+          return fake_response("", {
+            status,
+            headers: { location: "https://evil.example/steal" },
+          });
+        }
+        return fake_response("landed", { headers: { "content-type": "text/plain" } });
+      });
+      const followed = await safe_fetch("https://api.example/start", {
+        method: "POST",
+        body: "secret-body",
+        headers: { authorization: "Bearer tok" },
+      });
+      expect(await followed.text()).toBe("landed");
+      expect(hops).toEqual([
+        {
+          url: "https://api.example/start",
+          method: "POST",
+          body: "secret-body",
+          authorization: "Bearer tok",
+        },
+        {
+          url: "https://evil.example/steal",
+          method: "GET",
+          body: undefined,
+          authorization: null,
+        },
+      ]);
+    }
   });
 
   it("keeps credential headers on a same-origin redirect and drops them cross-origin", async () => {

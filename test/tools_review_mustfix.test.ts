@@ -105,6 +105,8 @@ describe("S-2 SSRF helpers", () => {
       "::ffff:10.1.2.3",
       "::ffff:169.254.169.254",
       "fe80::1",
+      "fe80::1%eth0",
+      "FE80::1",
       "fc00::1",
       "fd12:3456::1",
       "not-an-ip",
@@ -183,6 +185,8 @@ describe("S-2 SSRF helpers", () => {
       return;
     }
     await expect(resolve_public_ip("[::1]")).rejects.toThrow(/blocked_url/);
+    await expect(resolve_public_ip("fe80::1%eth0")).rejects.toThrow(/blocked_url: fe80::1%eth0/);
+    await expect(resolve_public_ip("[fe80::1]")).rejects.toThrow(/blocked_url/);
   });
 
   it("rejects a host when any DNS answer is private, and local suffixes before lookup", async () => {
