@@ -1,4 +1,4 @@
-import { mkdir, mkdtemp, rm } from "node:fs/promises";
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { afterAll, describe, expect, it } from "vitest";
 import { create_agent } from "../src/agent/agent.js";
@@ -243,5 +243,32 @@ describe("agent event envelope", () => {
     }
     const kept = history_after_run_error(caught);
     expect(kept?.some((message) => message.role === "tool")).toBe(true);
+  });
+
+  it("still returns the reply when the session directory cannot be opened", async () => {
+    const work_dir = await make_temp_dir();
+    const session_dir = path.join(work_dir, "sessions");
+    await writeFile(session_dir, "not-a-directory");
+    const agent = create_agent({
+      providers: [
+        {
+          kind: "openai_compat",
+          name: "mock",
+          model: "mock-model",
+          base_url: "http://mock.local/v1",
+          fetch_fn: scripted_fetch([
+            completion_body({ role: "assistant", content: "kept-reply" }, "stop"),
+          ]),
+        },
+      ],
+      work_dir,
+      session_dir,
+      tools_enabled: [],
+      log_level: "error",
+    });
+    const result = await agent.run({ input: "ping" });
+    expect(result.outcome.stopped_reason).toBe("final");
+    expect(result.outcome.final?.content).toBe("kept-reply");
+    expect(result.session_path).toBeUndefined();
   });
 });

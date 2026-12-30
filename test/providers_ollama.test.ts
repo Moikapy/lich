@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import { create_ollama_provider, OllamaProvider } from "../src/providers/ollama.js";
 import { chat_with_failover, ProviderRouter } from "../src/providers/router.js";
 import { ProviderError } from "../src/providers/types.js";
+import { MAX_ERROR_BODY_CHARS } from "../src/providers/http.js";
 import type { ChatOptions, Message, ProviderConfig, ToolDefinition } from "../src/providers/types.js";
 
 interface CapturedRequest {
@@ -424,6 +425,98 @@ describe("ollama provider", () => {
     expect(provider).toBeInstanceOf(OllamaProvider);
     expect(provider.name).toBe("local-ollama");
     expect(provider.model).toBe("llama3.2:latest");
+  });
+
+  it("does not execute empty, null, or numeric tool arguments", async () => {
+    const { fetch_fn } = mock_fetch(() => ({
+      status: 200,
+      body: ok_body({
+        message: {
+          role: "assistant",
+          content: "trying",
+          tool_calls: [
+            { function: { name: "list_dir", arguments: "" } },
+            { function: { name: "list_dir", arguments: null } },
+            { function: { name: "list_dir", arguments: "null" } },
+            { function: { name: "list_dir", arguments: 42 } },
+            { function: { name: "list_dir", arguments: { path: "/ok" } } },
+          ],
+        },
+      }),
+    }));
+    const provider = new OllamaProvider(ollama_config({ fetch_fn }));
+    const result = await provider.chat([{ role: "user", content: "go" }], [SAMPLE_TOOL]);
+    expect(result.message.tool_calls).toHaveLength(1);
+    expect(result.message.tool_calls?.[0]?.args).toEqual({ path: "/ok" });
+    expect(result.message.content.split("[unparseable tool arguments]")).toHaveLength(5);
+    expect(result.finish_reason).toBe("tool_calls");
+  });
+
+  it("keeps a reply when the error field is empty and truncates a long 200 error", async () => {
+    const kept = mock_fetch(() => ({
+      status: 200,
+      body: ok_body({ error: "", message: { role: "assistant", content: "kept-reply" } }),
+    }));
+    const kept_result = await new OllamaProvider(ollama_config({ fetch_fn: kept.fetch_fn })).chat(
+      [{ role: "user", content: "go" }],
+      [],
+    );
+    expect(kept_result.message.content).toBe("kept-reply");
+    expect(kept_result.finish_reason).toBe("stop");
+
+    const tail = "SECRET_TAIL";
+    const error_text = `${"e".repeat(MAX_ERROR_BODY_CHARS)}${tail}`;
+    const { fetch_fn } = mock_fetch(() => ({ status: 200, body: { error: error_text } }));
+    const failure = await new OllamaProvider(ollama_config({ fetch_fn }))
+      .chat([{ role: "user", content: "go" }], [])
+      .catch((error: unknown) => error);
+    expect(failure).toBeInstanceOf(ProviderError);
+    const message = (failure as ProviderError).message;
+    expect(message).toContain("[... truncated,");
+    expect(message.includes(tail)).toBe(false);
+  });
+
+  it("does not attach a blank key or another provider's env key", async () => {
+    const named = "LICH_OLLAMA_NAMED_TEST";
+    const saved = {
+      named: process.env[named],
+      openai: process.env["OPENAI_API_KEY"],
+      anthropic: process.env["ANTHROPIC_API_KEY"],
+    };
+    process.env[named] = "";
+    process.env["OPENAI_API_KEY"] = "env-openai-marker";
+    process.env["ANTHROPIC_API_KEY"] = "env-claude-marker";
+    const restore = (name: string, value: string | undefined): void => {
+      if (value === undefined) {
+        delete process.env[name];
+      } else {
+        process.env[name] = value;
+      }
+    };
+    try {
+      const blank_key = mock_fetch(() => ({ status: 200, body: ok_body() }));
+      await new OllamaProvider(ollama_config({ fetch_fn: blank_key.fetch_fn, api_key: "" })).chat(
+        [{ role: "user", content: "hi" }],
+        [],
+      );
+      const named_blank = mock_fetch(() => ({ status: 200, body: ok_body() }));
+      await new OllamaProvider(ollama_config({
+        fetch_fn: named_blank.fetch_fn,
+        api_key: undefined,
+        api_key_env: named,
+      })).chat([{ role: "user", content: "hi" }], []);
+      for (const request of [...blank_key.requests, ...named_blank.requests]) {
+        const headers = request_headers(request);
+        expect(headers.authorization).toBeUndefined();
+        const encoded = JSON.stringify(headers);
+        expect(encoded.includes("env-openai-marker")).toBe(false);
+        expect(encoded.includes("env-claude-marker")).toBe(false);
+      }
+    } finally {
+      restore(named, saved.named);
+      restore("OPENAI_API_KEY", saved.openai);
+      restore("ANTHROPIC_API_KEY", saved.anthropic);
+    }
   });
 });
 

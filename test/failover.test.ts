@@ -1,4 +1,25 @@
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
+
+const sleep_state = vi.hoisted(() => ({
+  calls: [] as number[],
+  abort_during_wait: false,
+  abort_now: undefined as (() => void) | undefined,
+}));
+
+vi.mock("../src/util/sleep.js", () => ({
+  sleep: (ms: number, signal?: AbortSignal): Promise<void> => {
+    sleep_state.calls.push(ms);
+    if (signal?.aborted === true) {
+      return Promise.reject(new Error("sleep_aborted"));
+    }
+    if (sleep_state.abort_during_wait === true) {
+      sleep_state.abort_now?.();
+      return Promise.reject(new Error("sleep_aborted"));
+    }
+    return Promise.resolve();
+  },
+}));
+
 import { compute_backoff_ms, classify_error, run_with_retries } from "../src/providers/failover.js";
 import { chat_with_failover, ProviderRouter } from "../src/providers/router.js";
 import { ProviderError } from "../src/providers/types.js";
@@ -50,6 +71,10 @@ describe("classify_error", () => {
     const abort_error = new Error("aborted");
     abort_error.name = "AbortError";
     expect(classify_error(abort_error)).toBe("network");
+    const timeout = new Error("the operation was aborted due to timeout");
+    timeout.name = "TimeoutError";
+    expect(classify_error(timeout)).toBe("network");
+    expect(classify_error({ name: "TimeoutError" })).toBe("network");
   });
 
   it("falls back to unknown", () => {
@@ -146,6 +171,24 @@ describe("run_with_retries", () => {
     expect(calls).toBe(1);
     expect(failure).toBeInstanceOf(Error);
     expect((failure as Error).name).toBe("AbortError");
+  });
+
+  it("runs one attempt when max_attempts is not positive and does not retry", async () => {
+    const success = await run_with_retries(() => Promise.resolve("ok"), { max_attempts: 0 });
+    expect(success).toBe("ok");
+    for (const max_attempts of [0, -3]) {
+      let calls = 0;
+      const failure = await run_with_retries(
+        () => {
+          calls += 1;
+          return Promise.reject(rate_limit_error("p"));
+        },
+        { max_attempts },
+      ).catch((error: unknown) => error);
+      expect(calls).toBe(1);
+      expect(failure).toBeInstanceOf(ProviderError);
+      expect((failure as ProviderError).kind).toBe("rate_limit");
+    }
   });
 });
 
@@ -272,5 +315,142 @@ describe("chat_with_failover", () => {
     expect(backup_calls).toBe(0);
     expect(failure).toBeInstanceOf(Error);
     expect((failure as Error).name).toBe("AbortError");
+  });
+
+  it("does not call a provider when the signal is already aborted", async () => {
+    const controller = new AbortController();
+    controller.abort();
+    let calls = 0;
+    const router = new ProviderRouter([
+      openai_config("primary", () => {
+        calls += 1;
+        return Promise.resolve(new Response(JSON.stringify(OK_BODY), { status: 200 }));
+      }),
+    ]);
+    const failure = await chat_with_failover(router, [{ role: "user", content: "hi" }], [], {
+      signal: controller.signal,
+    }).catch((error: unknown) => error);
+    expect(calls).toBe(0);
+    expect(failure).toBeInstanceOf(ProviderError);
+    const provider_error = failure as ProviderError;
+    expect(provider_error.kind).toBe("unknown");
+    expect(provider_error.provider_name).toBe("router");
+    expect(provider_error.message).toBe("aborted before any provider succeeded");
+  });
+
+  it("does not fail over when the caller aborts during a hard provider error", async () => {
+    const controller = new AbortController();
+    let backup_calls = 0;
+    const router = new ProviderRouter([
+      openai_config("primary", () => {
+        controller.abort();
+        return Promise.resolve(new Response(JSON.stringify({ error: { message: "bad key" } }), { status: 401 }));
+      }),
+      openai_config("backup", () => {
+        backup_calls += 1;
+        return Promise.resolve(new Response(JSON.stringify(OK_BODY), { status: 200 }));
+      }),
+    ]);
+    const failure = await chat_with_failover(router, [{ role: "user", content: "hi" }], [], {
+      signal: controller.signal,
+    }).catch((error: unknown) => error);
+    expect(backup_calls).toBe(0);
+    expect(failure).toBeInstanceOf(Error);
+    const abort_error = failure as Error;
+    expect(abort_error.name).toBe("AbortError");
+    expect(abort_error.message).toBe("operation aborted before completion");
+    expect(abort_error.cause).toBeInstanceOf(ProviderError);
+    const cause = abort_error.cause as ProviderError;
+    expect(cause.kind).toBe("auth");
+    expect(cause.provider_name).toBe("primary");
+    expect(cause.message).toContain("bad key");
+  });
+});
+
+describe("run_with_retries delay and cancel", () => {
+  afterEach(() => {
+    sleep_state.calls = [];
+    sleep_state.abort_during_wait = false;
+    sleep_state.abort_now = undefined;
+  });
+
+  async function retry_once(retry_after_ms: number): Promise<{
+    delays: number[];
+    slept: number[];
+    calls: number;
+    value?: string;
+    error?: unknown;
+  }> {
+    sleep_state.calls = [];
+    const delays: number[] = [];
+    let calls = 0;
+    const settled = await run_with_retries(
+      (attempt) => {
+        calls += 1;
+        if (attempt === 1) {
+          return Promise.reject(rate_limit_error("p", retry_after_ms));
+        }
+        return Promise.resolve("done");
+      },
+      {
+        max_attempts: 2,
+        on_retry: (_kind, _attempt, delay_ms) => {
+          delays.push(delay_ms);
+        },
+      },
+    ).then(
+      (value) => ({ value, error: undefined }),
+      (error: unknown) => ({ value: undefined, error }),
+    );
+    return { delays, slept: [...sleep_state.calls], calls, ...settled };
+  }
+
+  it("uses Retry-After only when it is above the backoff and at most 30000ms", async () => {
+    const backoff = compute_backoff_ms(1);
+    const below = await retry_once(backoff - 1);
+    expect(below.value).toBe("done");
+    expect(below.calls).toBe(2);
+    expect(below.delays).toEqual([backoff]);
+    expect(below.slept).toEqual([backoff]);
+
+    const honored = await retry_once(5000);
+    expect(honored.value).toBe("done");
+    expect(honored.delays).toEqual([5000]);
+    expect(honored.slept).toEqual([5000]);
+
+    const at_cap = await retry_once(30_000);
+    expect(at_cap.value).toBe("done");
+    expect(at_cap.delays).toEqual([30_000]);
+    expect(at_cap.slept).toEqual([30_000]);
+
+    const over_cap = await retry_once(30_001);
+    expect(over_cap.calls).toBe(1);
+    expect(over_cap.delays).toEqual([]);
+    expect(over_cap.slept).toEqual([]);
+    expect(over_cap.error).toBeInstanceOf(ProviderError);
+    expect((over_cap.error as ProviderError).kind).toBe("rate_limit");
+  });
+
+  it("does not start another attempt when the caller aborts during the wait", async () => {
+    const controller = new AbortController();
+    const cause = rate_limit_error("p", 5000);
+    sleep_state.abort_during_wait = true;
+    sleep_state.abort_now = () => {
+      controller.abort();
+    };
+    sleep_state.calls = [];
+    let calls = 0;
+    const failure = await run_with_retries(
+      () => {
+        calls += 1;
+        return Promise.reject(cause);
+      },
+      { max_attempts: 3, signal: controller.signal },
+    ).catch((error: unknown) => error);
+    expect(calls).toBe(1);
+    expect(sleep_state.calls).toEqual([5000]);
+    expect(failure).toBeInstanceOf(Error);
+    expect((failure as Error).name).toBe("AbortError");
+    expect((failure as Error).cause).toBe(cause);
   });
 });

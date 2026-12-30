@@ -85,6 +85,27 @@ describe("load_theme", () => {
       spy.mockRestore();
     }
   });
+
+  it("rejects a theme name that would read outside the themes directory", async () => {
+    set_log_level("info");
+    const root = await themes_dir();
+    const dir = path.join(root, "themes");
+    await mkdir(dir);
+    await write_theme(root, "nope", { ...VAMPIRE, name: "nope", glyph: "OUT" });
+    const spy = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    try {
+      expect(load_theme("../nope", dir)).toBe(LICH_THEME);
+      expect(load_theme("sub/../../nope", dir)).toBe(LICH_THEME);
+      const errors = spy.mock.calls.map((call) => call[1]);
+      expect(errors).toHaveLength(2);
+      for (const error of errors) {
+        expect(error).toBeInstanceOf(Error);
+        expect((error as Error).message).toBe("invalid theme name");
+      }
+    } finally {
+      spy.mockRestore();
+    }
+  });
 });
 
 describe("fill_template", () => {
@@ -94,11 +115,14 @@ describe("fill_template", () => {
     );
     expect(fill_template(LICH_THEME.notices.compressed, { chars: 512 })).toContain("summary 512 chars");
     expect(fill_template("keep {turns}", {})).toBe("keep {turns}");
+    expect(fill_template("{n}/{n}", { n: 2 })).toBe("2/2");
   });
 
   it("keeps the greppable budget keyword and exposes the flavor suffix", () => {
     expect(LICH_THEME.notices.budget_exhausted.startsWith("budget exhausted")).toBe(true);
     expect(notice_flavor(LICH_THEME.notices.budget_exhausted)).toBe("the ritual is spent");
     expect(notice_flavor(VAMPIRE.notices.budget_exhausted)).toBe("the blood bank is dry");
+    expect(notice_flavor("budget exhausted")).toBe("");
+    expect(notice_flavor("context compressed — memories distilled (summary 12 chars)")).toBe("memories distilled");
   });
 });

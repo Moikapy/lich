@@ -8,6 +8,42 @@ describe("serve protocol JSON Schema", () => {
     expect(readFileSync(serve_schema_path, "utf8")).toBe(build_serve_schema());
   }, 60_000);
 
+  it("requires the fields clients and the server actually exchange", () => {
+    const { definitions } = JSON.parse(readFileSync(serve_schema_path, "utf8"));
+    const map = definitions.ServeMethodMap.properties;
+    for (const method of SERVE_METHODS) {
+      const request = definitions.ServeRequest.anyOf.find(
+        (entry: { properties: { method: { const: string } } }) => entry.properties.method.const === method,
+      );
+      expect(request.additionalProperties).toBe(false);
+      expect(request.required).toEqual(["jsonrpc", "id", "method", "params"]);
+      expect(request.properties.params).toEqual(map[method].properties.params);
+    }
+    const successes = definitions.ServeSuccess.anyOf;
+    expect(successes.map((entry: { properties: { result: unknown } }) => entry.properties.result)).toEqual(
+      SERVE_METHODS.map((method) => map[method].properties.result),
+    );
+    for (const branch of successes) {
+      expect(branch.additionalProperties).toBe(false);
+      expect(branch.required).toEqual(["jsonrpc", "id", "result"]);
+    }
+    expect(definitions.HealthResult.required).toEqual(["status", "version", "protocol_version", "capabilities"]);
+    expect(definitions.HealthResult.additionalProperties).toBe(false);
+    expect(definitions.HealthParams.additionalProperties).toEqual({ not: {} });
+    expect(definitions.SessionListParams.additionalProperties).toEqual({ not: {} });
+    expect(definitions.SessionCreateParams.required).toEqual(["source"]);
+    expect(definitions.SessionResumeParams.required).toEqual(["id"]);
+    expect(definitions.PromptSubmitParams.required).toEqual(["session_id", "text"]);
+    expect(definitions.PromptSubmitParams.additionalProperties).toBe(false);
+    expect(definitions.PromptAbortParams.required).toEqual(["session_id"]);
+    expect(definitions.PromptSubmitResult.required).toEqual(["session_id", "usage", "turns_used", "stopped_reason"]);
+    expect(definitions.JsonRpcError.required).toEqual(["jsonrpc", "id", "error"]);
+    expect(definitions.ServeEventParams.required).toEqual(["session_id", "event"]);
+    const notification = definitions["JsonRpcNotification<ServeNotificationMethod,ServeEventParams>"];
+    expect(notification.required).toEqual(["jsonrpc", "method", "params"]);
+    expect(notification.additionalProperties).toBe(false);
+  });
+
   it("covers every method and the event notification", () => {
     const { definitions } = JSON.parse(readFileSync(serve_schema_path, "utf8"));
     expect(definitions.ServeMethod.enum).toEqual([...SERVE_METHODS]);

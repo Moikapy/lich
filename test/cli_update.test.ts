@@ -8,6 +8,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import {
   detect_install_kind,
   run_lich_update,
+  version_relation,
   type CommandResult,
   type CommandRunner,
   type InstallKind,
@@ -219,6 +220,15 @@ describe("lich update", () => {
   });
 });
 
+describe("version_relation", () => {
+  it("trims, ignores a v prefix, and ranks a higher numeric triple above a prerelease", () => {
+    expect(version_relation("1.2.3\n", "1.2.3")).toBe("current");
+    expect(version_relation("v1.2.3", "1.2.3")).toBe("current");
+    expect(version_relation("1.9.9", "2.0.0-rc.1")).toBe("update");
+    expect(version_relation("2.0.0-rc.1", "1.9.9")).toBe("current");
+  });
+});
+
 describe("detect_install_kind", () => {
   it("treats a checkout with .git as a git clone", () => {
     const root = make_temp_dir("git-clone");
@@ -261,6 +271,22 @@ describe("detect_install_kind", () => {
     mkdirSync(path.dirname(entry), { recursive: true });
     writeFileSync(entry, "");
     expect(detect_install_kind(entry, {}, () => false)).toBe("local");
+  });
+
+  it("treats a path with no node_modules and no git metadata as npm", () => {
+    const root = make_temp_dir("npm-fallback");
+    const entry = path.join(root, "dist", "cli.js");
+    mkdirSync(path.dirname(entry), { recursive: true });
+    writeFileSync(entry, "");
+    expect(detect_install_kind(entry, {}, () => false)).toBe("npm");
+  });
+
+  it("treats npm_command=exec as npx even inside lib/node_modules", () => {
+    const root = make_temp_dir("npx-global");
+    const entry = path.join(root, "lib", "node_modules", "@moikapy", "lich", "dist", "cli.js");
+    mkdirSync(path.dirname(entry), { recursive: true });
+    writeFileSync(entry, "");
+    expect(detect_install_kind(entry, { npm_command: "exec" }, () => false)).toBe("npx");
   });
 
   it("treats an npx cache path or npm_command=exec as npx", () => {

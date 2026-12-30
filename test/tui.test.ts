@@ -1,5 +1,5 @@
 import { describe, expect, it, afterEach } from "vitest";
-import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { chmod, mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
 import {
   apply_event,
@@ -66,6 +66,20 @@ describe("apply_event transitions", () => {
     });
     expect(ended.usage.total_tokens).toBe(120);
     expect(ended.phase).toBe("thinking");
+  });
+
+  it("adds compress_end usage only when the event carries it", () => {
+    const skipped = apply_event(INITIAL_UI_STATE, { type: "compress_end", summary_chars: 4 });
+    expect(skipped.usage.total_tokens).toBe(0);
+    expect(skipped.compress_count).toBe(0);
+    const added = apply_event(skipped, {
+      type: "compress_end",
+      summary_chars: 4,
+      usage: usage(9),
+    });
+    expect(added.usage.total_tokens).toBe(9);
+    expect(added.phase).toBe("idle");
+    expect(added.compress_count).toBe(0);
   });
 
   it("moves thinking -> tool on tool_call_start and clears on end", () => {
@@ -254,6 +268,19 @@ describe("format_message_block", () => {
     }, LICH_THEME);
     expect(failure.role).toBe("error");
     expect(failure.lines[0]).toBe("✗ shell · not found");
+  });
+
+  it("does not unwrap a success flag or a non-string output as a failure preview", () => {
+    const success = JSON.stringify({ ok: true, output: "", error: "should-not-preview" });
+    const numeric = JSON.stringify({ ok: false, output: 0, error: "nope" });
+    expect(format_message_block(
+      { role: "tool", tool_call_id: "1", name: "read_file", content: success },
+      LICH_THEME,
+    ).lines).toEqual([`\u2713 read_file \u00b7 ${success}`]);
+    expect(format_message_block(
+      { role: "tool", tool_call_id: "1", name: "read_file", content: numeric },
+      LICH_THEME,
+    ).lines).toEqual([`\u2713 read_file \u00b7 ${numeric}`]);
   });
 
   it("maps system messages to meta blocks", () => {
@@ -491,6 +518,18 @@ describe("load_resume_view", () => {
       /ENOENT/,
     );
   });
+
+  it("rethrows a non-ENOENT transcript read instead of calling it missing", async () => {
+    const dir = await make_session_dir();
+    const file_path = path.join(dir, "sealed.jsonl");
+    await write_transcript(dir, "sealed", [{ role: "user", content: "SECRET_BODY" }]);
+    await chmod(file_path, 0);
+    try {
+      await expect(read_transcript_or_not_found(file_path)).rejects.toMatchObject({ code: "EACCES" });
+    } finally {
+      await chmod(file_path, 0o600);
+    }
+  });
 });
 
 describe("notice blocks", () => {
@@ -542,6 +581,12 @@ describe("notice blocks", () => {
   it("formats compress, error, usage, model, and unknown-command notices", () => {
     expect(compress_notice_block(512, LICH_THEME).lines[0]).toContain("context compressed — memories distilled (summary 512 chars)");
     expect(error_notice_block("kaboom").role).toBe("error");
+    const exact = error_notice_block("B".repeat(300)).lines[0];
+    expect(exact).toBe(`\u00b7 error: ${"B".repeat(300)}`);
+    const clipped = error_notice_block(`${"A".repeat(300)}SECRET_TAIL`).lines[0] ?? "";
+    expect(clipped.startsWith(`\u00b7 error: ${"A".repeat(300)}`)).toBe(true);
+    expect(clipped).toContain("[... truncated, 11 chars omitted ...]");
+    expect(clipped.includes("SECRET_TAIL")).toBe(false);
     expect(usage_notice_block(1234).lines[0]).toContain("1,234");
     expect(model_label_block({ providers: [{ model: "glm-5.3-flash:cloud", kind: "ollama" }] }).lines[0]).toContain(
       "glm-5.3-flash:cloud",
@@ -558,6 +603,15 @@ describe("notice blocks", () => {
       models: { chat: ["b"] },
     };
     expect(model_label_block(config).lines[0]).toContain("model: chosen");
+    const missing = model_label_block({
+      providers: [{ name: "a", model: "first", kind: "openai_compat" }],
+      models: { chat: ["missing"] },
+    }).lines[0] ?? "";
+    expect(missing).toContain("model: unknown");
+    expect(missing).toContain("provider: unknown");
+    expect(missing.includes("first")).toBe(false);
+    const empty_chat = model_label_block({ ...config, models: { chat: [] } }).lines[0] ?? "";
+    expect(empty_chat).toContain("model: first");
   });
 
   it("formats a live tool call as one row with its main arg, duration and first output line", () => {
@@ -577,9 +631,15 @@ describe("notice blocks", () => {
     expect(format_duration(240)).toBe("0.2s");
     expect(format_duration(59_940)).toBe("59.9s");
     expect(format_duration(65_000)).toBe("1m 5s");
+    expect(format_duration(0)).toBe("0.0s");
+    expect(format_duration(60_000)).toBe("1m 0s");
     expect(tool_args_summary({ path: "src/a.ts", content: "..." })).toBe("src/a.ts");
     expect(tool_args_summary({ url: "https://x.test", method: "GET" })).toBe("https://x.test");
     expect(tool_args_summary({})).toBe("");
+    expect(tool_args_summary({ path: "src/a.ts\n--config", command: "ignored" })).toBe("src/a.ts --config");
+    expect(tool_args_summary({ path: "", command: "npm test" })).toBe("npm test");
+    expect(tool_args_summary({ path: 3, url: "https://x.test" })).toBe("https://x.test");
+    expect(tool_args_summary({ path: "n".repeat(90) })).toBe(`${"n".repeat(79)}\u2026`);
   });
 
   it("parses tool message content back into ok/output", () => {
@@ -601,6 +661,16 @@ describe("notice blocks", () => {
     expect(block.lines[1]).toBe("  new.jsonl (20 bytes)");
     expect(help_block().lines.length).toBeGreaterThan(1);
     expect(help_block().lines[0]).toContain("/resume");
+    expect(session_list_block([], LICH_THEME).lines).toEqual(["\u00b7 no session files yet"]);
+    const capped = session_list_block(
+      [
+        { name: "old.jsonl", size_bytes: 10, mtime_ms: 1 },
+        { name: "new.jsonl", size_bytes: 2000, mtime_ms: 2 },
+      ],
+      LICH_THEME,
+      1,
+    );
+    expect(capped.lines).toEqual(["\u00b7 phylacteries (1):", "  new.jsonl (2,000 bytes)"]);
   });
 });
 
