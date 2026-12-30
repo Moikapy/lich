@@ -1,10 +1,10 @@
 ---
 title: Lich sessions (the phylacteries)
 created: 2026-09-23
-updated: 2026-10-19
+updated: 2026-12-30
 type: entity
 tags: [sessions, runtime, games]
-sources: [raw/audits/2026-09-23-core-engine-audit.md, raw/audits/2026-09-23-game-surface-audit.md, "#168", "#194", "#201"]
+sources: [raw/audits/2026-09-23-core-engine-audit.md, raw/audits/2026-09-23-game-surface-audit.md, "#168", "#194", "#201", "#282", "#302"]
 confidence: high
 ---
 
@@ -14,6 +14,8 @@ Transcripts are stored as JSONL under `.lich/sessions/` (`src/session/store.ts`,
 - Each record is `{ts, kind: "message"|"meta", …}`.
 - The recorder appends incrementally, as events arrive.
 - Resume is available through `lich --resume <id>`, the TUI `/resume` and serve's `session.resume`. Since #201 the TUI shows a resumed transcript in its new layout (one `┊` row per tool call), without run times; `docs/user-guide/tui.md` describes it.
+- TUI `/resume` opens a **new** transcript for the resumed conversation, as serve does, and refuses the swap if it cannot. Before #282 it kept the launch transcript and lost the loaded history on the next resume (`src/tui/load_resume.ts:38@13d1d98`).
+- `lich --resume ""` matches every id as a prefix, so it opens the only saved session (#302).
 - Filenames look like `<base36-ts>-<base36-pid>-<6 hex>-<counter>[-<label>].jsonl` (`src/session/store.ts:40@0826623`); the pid and random part fixed A-12.
 
 ## Resume hygiene
