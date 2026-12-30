@@ -205,6 +205,8 @@ describe("mcp refusal", () => {
       ["bun", ["--preload", "./x.ts", "-p", "1"]],
       ["php", ["-c", "php.ini", "-r", "1"]],
       ["perl", ["-I", "lib", "-E", "1"]],
+      ["perl", ["-M", "strict", "-E", "1"]],
+      ["perl", ["-m", "strict", "-E", "1"]],
       ["php", ["-d", "display_errors=1", "-r", "1"]],
     ];
     for (const [command, args] of behind_a_value) {

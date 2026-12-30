@@ -45,7 +45,7 @@ const VALUE_OPTIONS_BY_BASE: Record<string, readonly string[]> = {
   node: ["-r", "--require", "--import", "--loader", "--experimental-loader", "-C", "--conditions", "--env-file", "--env-file-if-exists"],
   nodejs: ["-r", "--require", "--import", "--loader", "--experimental-loader", "-C", "--conditions", "--env-file", "--env-file-if-exists"],
   bun: ["-r", "--preload", "--require", "--import", "--conditions"],
-  perl: ["-I"],
+  perl: ["-I", "-M", "-m"],
   php: ["-d"],
 };
 
