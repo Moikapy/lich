@@ -204,7 +204,7 @@ await send_reply(reply);
 4. **Reuse the shared helpers**: `open_socket` for WebSocket platforms (the
    structural `RawSocket` type works on both Bun and Node runtimes),
    `sanitize_agent_error` for reply strings on failure, and the whitespace
-   splitter `split_text` from `src/gateway/format.ts` for size-capped
+   splitter `split_text` from `src/gateway/telegram.ts` for size-capped
    transports (telegram caps at 4096, discord at 2000, twitch at 450 to stay under its 500-char limit).
 
 **Testing.** `test/gateway.test.ts` covers the webhook adapter over a real
