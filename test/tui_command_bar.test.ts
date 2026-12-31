@@ -20,7 +20,16 @@ function fake_tty() {
       return stdin.pending.shift() ?? null;
     },
   });
-  const stdout = Object.assign(new EventEmitter(), { columns: 80, rows: 24, isTTY: true, write: () => true });
+  const stdout = Object.assign(new EventEmitter(), {
+    columns: 80,
+    rows: 24,
+    isTTY: true,
+    frame: "",
+    write: (frame: string): boolean => {
+      stdout.frame = frame;
+      return true;
+    },
+  });
   const press = async (bytes: string): Promise<void> => {
     stdin.pending.push(bytes);
     stdin.emit("readable");
@@ -38,9 +47,11 @@ async function render_bar(busy: boolean) {
     stdout: tty.stdout as unknown as NodeJS.WriteStream,
     exitOnCtrlC: false,
     patchConsole: false,
+    // Write every frame, also under CI where ink only writes the last one.
+    debug: true,
   });
-  await new Promise((resolve) => setTimeout(resolve, 20));
-  return { on_cancel, on_submit, press: tty.press, unmount: () => instance.unmount() };
+  await vi.waitFor(() => expect(tty.stdin.listenerCount("readable")).toBeGreaterThan(0));
+  return { on_cancel, on_submit, press: tty.press, stdout: tty.stdout, unmount: () => instance.unmount() };
 }
 
 describe("CommandBar", () => {
@@ -59,6 +70,7 @@ describe("CommandBar", () => {
     try {
       await bar.press("\u001b");
       await bar.press("hi");
+      await vi.waitFor(() => expect(bar.stdout.frame).toContain("hi"));
       await bar.press("\r");
       expect(bar.on_cancel).not.toHaveBeenCalled();
       expect(bar.on_submit).toHaveBeenCalledWith("hi");

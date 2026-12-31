@@ -7,12 +7,14 @@ import { mkdir, mkdtemp, readFile, rm } from "node:fs/promises";
 import path from "node:path";
 import { createElement } from "react";
 import { render } from "ink";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { create_agent } from "../src/agent/agent.js";
 import { open_session, read_session_messages } from "../src/session/store.js";
 import { TuiApp } from "../src/tui/app.js";
 import { LICH_THEME } from "../src/util/lore.js";
 import { TMP_BASE } from "./helpers/tmp_base.js";
+
+const WAIT = { timeout: 5000, interval: 10 };
 
 function fake_tty() {
   const stdin = Object.assign(new EventEmitter(), {
@@ -30,21 +32,27 @@ function fake_tty() {
     columns: 80,
     rows: 24,
     isTTY: true,
-    write: () => true,
+    frame: "",
+    write: (frame: string): boolean => {
+      stdout.frame = frame;
+      return true;
+    },
   });
-  const press = async (bytes: string): Promise<void> => {
-    stdin.pending.push(bytes);
+  /** Type text once ink listens, and wait until the input row shows it. */
+  const type = async (text: string): Promise<void> => {
+    await vi.waitFor(() => expect(stdin.listenerCount("readable")).toBeGreaterThan(0), WAIT);
+    stdin.pending.push(text);
     stdin.emit("readable");
-    await new Promise((resolve) => setTimeout(resolve, 40));
+    await vi.waitFor(() => expect(stdout.frame).toContain(text), WAIT);
+    // The row's key handler is replaced in an effect queued behind that frame.
+    await new Promise((resolve) => setTimeout(resolve, 20));
   };
   /** Two Enters in one readable turn, before React can mark the row busy. */
-  const press_twice = async (bytes: string): Promise<void> => {
-    stdin.pending.push(bytes);
-    stdin.pending.push(bytes);
+  const enter_twice = (): void => {
+    stdin.pending.push("\r", "\r");
     stdin.emit("readable");
-    await new Promise((resolve) => setTimeout(resolve, 40));
   };
-  return { stdin, stdout, press, press_twice };
+  return { stdin, stdout, type, enter_twice };
 }
 
 describe("TUI overlapping submit", () => {
@@ -93,16 +101,15 @@ describe("TUI overlapping submit", () => {
         stdout: tty.stdout as unknown as NodeJS.WriteStream,
         exitOnCtrlC: false,
         patchConsole: false,
+        // Write every frame, also under CI where ink only writes the last one.
+        debug: true,
       },
     );
     try {
-      await new Promise((resolve) => setTimeout(resolve, 40));
-      await tty.press("hello");
-      await tty.press_twice("\r");
-      const deadline = Date.now() + 2000;
-      while (calls === 0 && Date.now() < deadline) {
-        await new Promise((resolve) => setTimeout(resolve, 20));
-      }
+      await tty.type("hello");
+      tty.enter_twice();
+      await vi.waitFor(async () => expect(await readFile(session.path, "utf8")).toContain("reply-once"), WAIT);
+      // Long enough for an overlapping second turn to be answered as well.
       await new Promise((resolve) => setTimeout(resolve, 150));
       expect(calls).toBe(1);
       const messages = await read_session_messages(session.path);
