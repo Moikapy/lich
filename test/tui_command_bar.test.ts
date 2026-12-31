@@ -78,4 +78,17 @@ describe("CommandBar", () => {
       bar.unmount();
     }
   });
+
+  it("ignores Enter while busy and keeps the typed buffer", async () => {
+    const bar = await render_bar(true);
+    try {
+      await bar.press("later");
+      await vi.waitFor(() => expect(bar.stdout.frame).toContain("later"));
+      await bar.press("\r");
+      expect(bar.on_submit).not.toHaveBeenCalled();
+      expect(bar.stdout.frame).toContain("later");
+    } finally {
+      bar.unmount();
+    }
+  });
 });

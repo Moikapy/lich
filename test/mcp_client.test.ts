@@ -219,7 +219,9 @@ describe("mcp refusal", () => {
       ["node", "-p"],
       ["node", "-pe"],
       ["nodejs", "--print"],
+      ["nodejs", "-p"],
       ["bun", "-p"],
+      ["bun", "--print"],
     ];
     for (const [command, flag] of refused) {
       expect(plan_stdio("lab", command, [flag, "1"], undefined)).toMatch(`eval flag '${flag}'`);
@@ -229,7 +231,18 @@ describe("mcp refusal", () => {
       ["node", ["-r", "dotenv/config", "-p", "1"]],
       ["node", ["--require", "./x.js", "--print", "1"]],
       ["node", ["--env-file", ".env", "-p", "1"]],
+      ["node", ["--import", "./x.js", "-p", "1"]],
+      ["node", ["--loader", "./x.js", "--print", "1"]],
+      ["node", ["--experimental-loader", "./x.js", "-p", "1"]],
+      ["node", ["-C", "development", "-p", "1"]],
+      ["node", ["--conditions", "development", "-p", "1"]],
+      ["node", ["--env-file-if-exists", ".env", "-p", "1"]],
+      ["nodejs", ["--import", "./x.js", "-p", "1"]],
       ["bun", ["--preload", "./x.ts", "-p", "1"]],
+      ["bun", ["-r", "./x.ts", "-p", "1"]],
+      ["bun", ["--require", "./x.ts", "--print", "1"]],
+      ["bun", ["--import", "./x.ts", "-p", "1"]],
+      ["bun", ["--conditions", "browser", "-p", "1"]],
       ["php", ["-c", "php.ini", "-r", "1"]],
       ["perl", ["-I", "lib", "-E", "1"]],
       ["perl", ["-M", "strict", "-E", "1"]],
@@ -239,9 +252,15 @@ describe("mcp refusal", () => {
     for (const [command, args] of behind_a_value) {
       expect(refuse_stdio_command(command, args), args.join(" ")).toMatch(/eval flag/);
     }
-    for (const args of [["server.js", "-p", "3000"], ["-r", "dotenv/config", "server.js"]]) {
+    for (const args of [["server.js", "-p", "3000"], ["-r", "dotenv/config", "server.js"], ["--import", "./x.js", "server.js"]]) {
       expect(refuse_stdio_command("node", args)).toBeUndefined();
     }
+    expect(() =>
+      parse_agent_config({
+        providers,
+        mcp_servers: { lab: { command: "node", args: ["--import", "./x.js", "-p", "1"] } },
+      }),
+    ).toThrow(/eval flag/);
   });
 
   it("refuses the other shells, package runners, eval flags, and downloaders in args", () => {
