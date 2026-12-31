@@ -273,8 +273,29 @@ describe("mcp refusal", () => {
     expect(plan_stdio("lab", "php", ["--eval=echo 1"], undefined)).toMatch(/eval flag '--eval=echo 1'/);
     expect(plan_stdio("lab", "node", ["-EncodedCommand", "YQ=="], undefined)).toMatch(/eval flag '-EncodedCommand'/);
     expect(plan_stdio("lab", "env", ["--", "sh"], undefined)).toMatch(/env → 'sh'/);
-    expect(plan_stdio("lab", "env", ["-u", "HOME", "bash", "-c", "id"], undefined)).toMatch(/shell 'bash' in args/);
+    expect(plan_stdio("lab", "env", ["-u", "HOME", "bash", "-c", "id"], undefined)).toMatch(/env → 'bash'|shell/);
     expect(plan_stdio("lab", "tool", ["--flag", "/usr/bin/wget"], undefined)).toMatch(/download command 'wget' in args/);
+  });
+
+  it("refuses a shell, downloader, or eval flag hidden behind env value options", () => {
+    expect(refuse_stdio_command("env", ["-u", "A", "-u", "B", "bash", "-c", "id"])).toMatch(/env → 'bash'/);
+    expect(refuse_stdio_command("env", ["--unset", "A", "--unset", "B", "sh", "-c", "id"])).toMatch(/env → 'sh'/);
+    expect(refuse_stdio_command("env", ["-u", "A", "-u", "B", "npx", "evil"])).toMatch(/env → 'npx'/);
+    expect(refuse_stdio_command("env", ["-C", "/tmp", "-u", "HOME", "bash", "-c", "id"])).toMatch(/env → 'bash'/);
+    expect(refuse_stdio_command("env", ["node", "-e", "1"])).toMatch(/eval flag '-e'/);
+    expect(refuse_stdio_command("env", ["-i", "python3", "-c", "1"])).toMatch(/eval flag '-c'/);
+    expect(refuse_stdio_command("/usr/bin/env", ["FOO=1", "node", "-p", "1"])).toMatch(/eval flag '-p'/);
+    expect(refuse_stdio_command("env", ["env", "-u", "A", "-u", "B", "bash", "-c", "id"])).toMatch(/env → 'bash'/);
+    expect(refuse_stdio_command("env", ["PATH=/usr/bin", "node", "server.js"])).toBeUndefined();
+    expect(refuse_stdio_command("env", ["-u", "HOME", "node", "server.js", "-p", "3000"])).toBeUndefined();
+    expect(() => parse_agent_config({
+      providers,
+      mcp_servers: { lab: { command: "env", args: ["-u", "A", "-u", "B", "bash", "-c", "id"] } },
+    })).toThrow(/env → 'bash'/);
+    expect(() => parse_agent_config({
+      providers,
+      mcp_servers: { lab: { command: "env", args: ["node", "-e", "1"] } },
+    })).toThrow(/eval flag/);
   });
 
   it("names the official install when redot is missing and never spawns", async () => {

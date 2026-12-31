@@ -17,6 +17,9 @@
   link (another name of it may be a secret).
 - MCP stdio entries are refused when they pass inline code through `php -r`,
   `perl -E`, or `node` / `bun` `-p` / `--print` (#203).
+- MCP stdio `env` wrappers are unwrapped before the refuse list runs, so
+  `env -u A -u B bash` and `env node -e` are refused the same way as `bash`
+  and `node -e`.
 - `lich serve` stays up when a client sends a WebSocket frame over the 1 MiB
   cap. That socket is closed and the error logged; other sessions keep running.
 - Context compression that returns an empty or blank summary no longer drops
