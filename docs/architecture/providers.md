@@ -69,9 +69,9 @@ function map_done_reason(done_reason: string | undefined, has_tool_calls: boolea
 All three clients share the same skeleton: resolve auth, build endpoint and
 JSON body from typed DTOs, fetch (injectable `fetch_fn`), throw `ProviderError`
 on non-OK or unparseable bodies, parse the success body into `ChatResult`.
-A tool call without a name is dropped and leaves a
-`[tool call without a name omitted]` note in the content: providers refuse a
-history that contains one. A call without an id gets a generated one.
+A tool call without a name is dropped, so it is never sent back in the history,
+and leaves a `[tool call without a name omitted]` note in the content. A call
+without an id gets a generated one.
 They differ in wire mapping.
 
 ### OpenAI-compatible (`src/providers/openai.ts`)
