@@ -57,3 +57,4 @@ Append-only. One line per action: `- YYYY-MM-DD <op> | <summary> | <pages>`. Ops
 - 2026-12-30 update | Gateway: one env parser (#220), Twitch self-echo case and closed socket (#228, #226); pinned at 13d1d98 | entities/lich-gateway.md
 - 2026-12-30 update | Providers and loop: non-object tool arguments are never run (#247), blank summaries keep history (#290); corrected P-9 (missing OpenAI ids are generated) and the stale "last-turn tools still run" line (#161); pinned at 13d1d98 | entities/lich-providers.md, entities/lich-agent-loop.md
 - 2026-12-30 update | split_text duplicate removed (#300); result formatters have drifted (#302); pinned at 13d1d98 | decisions/0004-dry-policy.md
+- 2026-12-30 update | TUI submit lock: one turn at a time per transcript (#308); pinned at b369dfa | entities/lich-sessions.md
