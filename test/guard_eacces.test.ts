@@ -44,8 +44,7 @@ describe("write and edit when lstat is not ENOENT", () => {
     );
     expect(result.ok).toBe(false);
     expect(result.output).toBe("");
-    expect(result.error?.includes("EACCES")).toBe(true);
-    expect(result.error?.includes("SECRET_BODY")).toBe(false);
+    expect(result.error).toBe("permission_denied: blocked.txt");
     await expect(readFile(path.join(root, "blocked.txt"), "utf8")).rejects.toThrow();
   });
 
@@ -70,9 +69,7 @@ describe("write and edit when lstat is not ENOENT", () => {
     );
     expect(result.ok).toBe(false);
     expect(result.output).toBe("");
-    expect(result.error?.startsWith("not_found")).toBe(false);
-    expect(result.error?.includes("EACCES")).toBe(true);
-    expect(result.error?.includes("SECRET_BODY")).toBe(false);
+    expect(result.error).toBe("permission_denied: blocked.txt");
     expect(await readFile(path.join(root, "blocked.txt"), "utf8")).toBe("keep SECRET_BODY");
   });
 });

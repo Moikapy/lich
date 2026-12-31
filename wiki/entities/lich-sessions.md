@@ -16,7 +16,7 @@ Transcripts are stored as JSONL under `.lich/sessions/` (`src/session/store.ts`,
 - Resume is available through `lich --resume <id>`, the TUI `/resume` and serve's `session.resume`. Since #201 the TUI shows a resumed transcript in its new layout (one `┊` row per tool call), without run times; `docs/user-guide/tui.md` describes it.
 - TUI `/resume` opens a **new** transcript for the resumed conversation, as serve does, and refuses the swap if it cannot. Before #282 it kept the launch transcript and lost the loaded history on the next resume (`src/tui/load_resume.ts:38@13d1d98`).
 - The TUI ignores a second submit until the current turn finishes. Before #308, two quick Enters started two turns that interleaved in one transcript (`src/tui/app.tsx:166@b369dfa`).
-- `lich --resume ""` matches every id as a prefix, so it opens the only saved session (#302).
+- An empty resume value is refused by the CLI and by `resolve_session_path`. It used to match every id as a prefix and open the only saved session (#302).
 - Filenames look like `<base36-ts>-<base36-pid>-<6 hex>-<counter>[-<label>].jsonl` (`src/session/store.ts:40@0826623`); the pid and random part fixed A-12.
 
 ## Resume hygiene

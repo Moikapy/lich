@@ -266,7 +266,7 @@ export function parse_args(argv: string[]): CliOptions {
     }
     if (arg === "--resume") {
       const value = argv[index + 1];
-      if (value === undefined) {
+      if (value === undefined || value.length === 0) {
         throw new Error("--resume requires a value");
       }
       options.resume = value;

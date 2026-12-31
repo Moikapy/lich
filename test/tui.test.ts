@@ -270,6 +270,12 @@ describe("format_message_block", () => {
     expect(failure.lines[0]).toBe("✗ shell · not found");
   });
 
+  it("previews the output of a stored success that carries a note", () => {
+    const content = JSON.stringify({ ok: true, output: "kept", error: "note" });
+    const block = format_message_block({ role: "tool", tool_call_id: "1", name: "plugin_tool", content }, LICH_THEME);
+    expect(block).toEqual({ role: "tool", lines: ["\u2713 plugin_tool \u00b7 kept"] });
+  });
+
   it("does not unwrap a success flag or a non-string output as a failure preview", () => {
     const success = JSON.stringify({ ok: true, output: "", error: "should-not-preview" });
     const numeric = JSON.stringify({ ok: false, output: 0, error: "nope" });

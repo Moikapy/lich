@@ -172,7 +172,7 @@ export class HookedToolRunner {
     const result = await this.wrapped.execute(name, args, context);
     const after_info: AfterToolCallInfo = {
       ...info,
-      result_summary: clamp_summary(result.error ?? result.output),
+      result_summary: clamp_summary(result.error !== undefined && result.error.length > 0 ? result.error : result.output),
       ok: result.ok,
       ...(result.error !== undefined ? { error: result.error } : {}),
     };

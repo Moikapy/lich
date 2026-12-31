@@ -47,6 +47,7 @@ describe("resolve_session_path", () => {
   it("does not resume one session when the prefix is empty", async () => {
     const dir = await make_session_dir();
     await touch_jsonl(dir, "alpha", 100);
+    await expect(resolve_session_path(dir, "")).rejects.toMatchObject({ name: "SessionResolveError", kind: "missing" });
     await touch_jsonl(dir, "beta", 200);
     await expect(resolve_session_path(dir, "")).rejects.toMatchObject({
       name: "SessionResolveError",

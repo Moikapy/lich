@@ -301,6 +301,25 @@ describe("ollama provider", () => {
     expect(result.message.content.split("[unparseable tool arguments]")).toHaveLength(3);
   });
 
+  it("drops a tool call without a name and leaves a note", async () => {
+    const { fetch_fn } = mock_fetch(() => ({
+      status: 200,
+      body: ok_body({
+        message: {
+          role: "assistant",
+          content: "",
+          tool_calls: [{ function: { arguments: {} } }, { function: { name: " ", arguments: "{not json" } }],
+        },
+      }),
+    }));
+    const provider = new OllamaProvider(ollama_config({ fetch_fn }));
+    const result = await provider.chat([{ role: "user", content: "go" }], [SAMPLE_TOOL]);
+    expect(result.message.tool_calls).toBeUndefined();
+    const note = "[tool call without a name omitted]";
+    expect(result.message.content).toBe(`${note}\n${note}`);
+    expect(result.finish_reason).toBe("stop");
+  });
+
   it("omits executable tool calls on unparseable string arguments", async () => {
     const { fetch_fn } = mock_fetch(() => ({
       status: 200,

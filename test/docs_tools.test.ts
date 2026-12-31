@@ -275,6 +275,15 @@ describe("docs_read", () => {
     expect(missing.error).toContain("index.md");
   });
 
+  it("names an unreadable doc without the absolute docs path", async () => {
+    const root = await mkdtemp(path.join(tmp_root, "docs-sealed-"));
+    await writeFile(path.join(root, "index.md"), "# Index\n");
+    await writeFile(path.join(root, "sealed.md"), "hidden\n", { mode: 0 });
+    const context: ToolContext = { work_dir: empty_dir, env: { LICH_DOCS_DIR: root } };
+    const result = await docs_read_tool.execute({ path: "sealed.md" }, context);
+    expect(result).toEqual({ ok: false, output: "", error: "permission_denied: sealed.md" });
+  });
+
   it("rejects path escapes and absolute paths", async () => {
     const escape = await docs_read_tool.execute({ path: "../../etc/passwd" }, fixture_context());
     expect(escape.ok).toBe(false);

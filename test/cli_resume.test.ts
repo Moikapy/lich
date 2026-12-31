@@ -76,6 +76,8 @@ describe("parse_args --resume", () => {
 
   it("requires a value for --resume", () => {
     expect(() => parse_args(["--resume"])).toThrow("--resume requires a value");
+    // An unset shell variable: lich --resume "$ID"
+    expect(() => parse_args(["--resume", ""])).toThrow("--resume requires a value");
   });
 
   it("requires a path for --config", () => {

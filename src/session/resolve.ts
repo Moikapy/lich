@@ -98,7 +98,8 @@ export async function resolve_session_path(dir: string, value: string): Promise<
     return path.join(dir, exact.name);
   }
   const prefix_matches = entries.filter((entry) => entry.id.startsWith(value));
-  if (prefix_matches.length === 1) {
+  // Every id starts with "", so an empty value names no session, not even a lone one.
+  if (prefix_matches.length === 1 && value.length > 0) {
     return path.join(dir, prefix_matches[0]!.name);
   }
   if (prefix_matches.length > 1) {

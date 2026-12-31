@@ -58,3 +58,4 @@ Append-only. One line per action: `- YYYY-MM-DD <op> | <summary> | <pages>`. Ops
 - 2026-12-30 update | Providers and loop: non-object tool arguments are never run (#247), blank summaries keep history (#290); corrected P-9 (missing OpenAI ids are generated) and the stale "last-turn tools still run" line (#161); pinned at 13d1d98 | entities/lich-providers.md, entities/lich-agent-loop.md
 - 2026-12-30 update | split_text duplicate removed (#300); result formatters have drifted (#302); pinned at 13d1d98 | decisions/0004-dry-policy.md
 - 2026-12-30 update | TUI submit lock: one turn at a time per transcript (#308); pinned at b369dfa | entities/lich-sessions.md
+- 2026-12-30 update | Five small fixes from #302: unnamed tool calls, one result formatter, empty resume value, file errors without absolute paths | entities/lich-providers.md, entities/lich-sessions.md, entities/lich-tools-and-guardrails.md, decisions/0004-dry-policy.md

@@ -110,6 +110,10 @@ aborts the controller when the deadline fires. Key details:
 - `is_enoent` detects Node fs ENOENT without subclass checks, and
   `error_result` / `capture_errors` convert any thrown value into
   `{ ok: false, output: "", error: message }`.
+- `with_file_errors(target, run)` replaces Node's file errors, which quote the
+  absolute path, with `<reason>: <target>`, where target is the path the caller
+  asked for. Reasons are `not_found`, `permission_denied`, `not_a_directory` and
+  `is_a_directory`; any other error keeps its code (`ENOSPC: notes.txt`).
 
 ## Executor semantics
 
@@ -134,12 +138,12 @@ args, context?)`:
    `failure_result`, which returns `error: "cancelled"` if the abort fired,
    else `error_result(err)`.
 
-`ToolExecutor.format_result(result)` renders a result for a tool-role message:
-**raw output on success, JSON on error**
-(`{"ok":...,"output":...,"error":...}`). The loop mirrors this exact convention
-in `format_tool_result_content` when building `ToolMessage`s (src/agent/loop.ts)
-- the two stay in sync by convention, which is why the TUI can parse either
-form back with `parse_tool_message_content` (src/tui/state.ts).
+`format_tool_result_content(result)` (src/tools/guard.ts) renders a result for a
+tool-role message: **raw output, or JSON when `error` is a non-empty string**
+(`{"ok":...,"output":...,"error":...}`). `ok` is the result's own flag, so a
+success may carry a note. The loop uses it to build `ToolMessage`s, and
+`ToolExecutor.format_result` is the same function. The TUI unpacks the stored
+form for its rows with `stored_result_text` (src/tui/state.ts).
 
 ## Builtin catalog
 
@@ -149,7 +153,7 @@ Docs tools join the list only when a docs root resolves.
 
 | Tool | Key args | Implementation insight |
 | --- | --- | --- |
-| `read_file` | `path`, `offset?`, `limit?` | 1-based line slicing, 256 KB clamp; ENOENT becomes `not_found:` error result, not a throw. |
+| `read_file` | `path`, `offset?`, `limit?` | 1-based line slicing, 256 KB clamp; a missing file is a `not_found:` error result, not a throw. |
 | `write_file` | `path`, `content` | `mkdir` on the parent first, so new directories come for free; reports char count. |
 | `edit_file` | `path`, `old_string`, `new_string`, `replace_all?` | Fails `old_string_not_found` / `old_string_not_unique (N)` unless `replace_all` - an exact-match protocol that forces the model to anchor edits. |
 | `list_dir` | `path?`, `depth?` (1-4) | Iterative worklist (no recursion), dirs-first sorting, skips `node_modules`/`.git`/`dist`/`.lich`/`.cursor`, caps at 500 entries, file sizes via `stat`. |

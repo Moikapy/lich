@@ -31,15 +31,24 @@ export function bind_active_session(
   const binding: SessionBinding = { ...next, seq: (current?.seq ?? 0) + 1 };
   current = binding;
   for (const listener of listeners) {
-    listener(binding);
+    notify(listener, binding);
   }
   return binding;
+}
+
+/** One pane that throws must not keep the others from following the session. */
+function notify(listener: Listener, binding: SessionBinding): void {
+  try {
+    listener(binding);
+  } catch (error) {
+    console.error("ossuary session listener failed", error);
+  }
 }
 
 export function subscribe_active_session(listener: Listener): () => void {
   listeners.add(listener);
   if (current !== undefined) {
-    listener(current);
+    notify(listener, current);
   }
   return () => {
     listeners.delete(listener);

@@ -18,7 +18,7 @@ The audit found both kinds of problem. ^[raw/audits/2026-09-23-core-engine-audit
 
 **Real duplication:**
 - About 150 lines of HTTP and error helpers are copied across the three providers: `build_abort_signal`, `do_fetch`, `read_response_text`, `parse_retry_after_ms`, `status_to_error_kind`, `error_name`, `is_abort_like`, `describe_error`, `resolve_api_key`, `first_non_empty`. `failover.ts` has its own copies of `error_name` and `is_abort_like`.
-- `ToolExecutor.format_result` duplicates `format_tool_result_content` in the loop. The two have since drifted on `ok: true` with an `error` (#302).
+- `ToolExecutor.format_result` duplicated `format_tool_result_content` in the loop, and the two drifted on `ok: true` with an `error`. Since #302 there is one formatter in `src/tools/guard.ts`; the method only calls it and stays because `ToolExecutor` is public API.
 - `split_text` existed in both `gateway/format.ts` and `telegram.ts`; the unused `format.ts` copy was removed in #300.
 
 **Over-splitting:**

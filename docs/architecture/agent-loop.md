@@ -195,9 +195,8 @@ time (pre-run seed count), not the final message count after the run.
 What gets persisted while a run is active (`src/session/recorder.ts`): a
 `run_start` meta record at seed time, the seeded system/user (and prior
 history when the handle is owned or first used), then event-driven appends —
-`llm_end` → assistant message, `tool_call_end` → tool message (via exported
-`format_tool_result_content` / `tool_message_from_result`, including
-abort-cancelled tools), `budget_exhausted` meta, and a `compress_end` meta
+`llm_end` → assistant message, `tool_call_end` → tool message (via the exported
+`tool_message_from_result`, including abort-cancelled tools), `budget_exhausted` meta, and a `compress_end` meta
 marker. A `run_end` meta record (`stopped_reason`, `usage`) closes every
 completed run. `usage` is the run's `usage_total`. Everything is best-effort:
 any error logs a warning and never fails the run; `session_path` is the
@@ -240,8 +239,8 @@ The loop has an explicit asymmetry between provider errors and tool errors:
 - **Tool errors are data, not exceptions.** `run_tool_calls` maps a failed
   `ToolResult` onto a `tool` message with `is_error: true` and content built
   by `format_tool_result_content`:
-  `JSON.stringify({ ok: false, output, error })` on failure, raw `output`
-  otherwise. The model sees the error text and can adapt (retry with
+  `JSON.stringify({ ok, output, error })` when there is an error text, raw
+  `output` otherwise. The model sees the error text and can adapt (retry with
   different arguments, tell the user, pick another tool). A tool failing
   never stops the run.
 

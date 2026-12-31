@@ -6,6 +6,8 @@ import {
   is_record,
   read_success_json,
   to_http_error,
+  tool_call_name,
+  UNNAMED_TOOL_CALL_NOTE,
 } from "./http.js";
 import { ProviderError } from "./types.js";
 import type {
@@ -29,6 +31,14 @@ const TRUNCATED_TOOL_CALLS_NOTE = "[truncated tool call omitted]";
 const EMPTY_TEXT_PLACEHOLDER = "(empty)";
 const DEFAULT_MAX_TOKENS = 16384;
 const ANTHROPIC_TEMP_MAX = 1;
+
+/** Tool calls the server sent without an id still need a unique one to pair with their results. */
+let tool_call_counter = 0;
+
+function next_tool_call_id(): string {
+  tool_call_counter += 1;
+  return `anthropic_${Date.now().toString(36)}_${tool_call_counter}`;
+}
 
 /**
  * Wire DTOs for the Anthropic Messages API (2023-06-01).
@@ -319,8 +329,12 @@ function parse_assistant_message(
       continue;
     }
     if (block.type === "tool_use") {
-      const call = tool_use_to_call(block, text_parts);
-      if (call !== undefined) {
+      const call = tool_use_to_call(block);
+      if (typeof call === "string") {
+        // Also a block: a turn with thinking is sent back from provider_content alone.
+        text_parts.push(call);
+        provider_content.push({ type: "text", text: call });
+      } else {
         tool_calls.push(call);
         provider_content.push({
           type: "tool_use",
@@ -347,16 +361,17 @@ function parse_assistant_message(
   };
 }
 
-function tool_use_to_call(
-  block: AnthropicContentBlockResponseDto,
-  text_parts: string[],
-): ToolCall | undefined {
-  const args = block.input;
-  if (is_record(args) === true) {
-    return { id: block.id ?? "", name: block.name ?? "", args };
+/** The call, or the note that stands in for one that cannot run. */
+function tool_use_to_call(block: AnthropicContentBlockResponseDto): ToolCall | string {
+  const name = tool_call_name(block.name);
+  if (name === undefined) {
+    return UNNAMED_TOOL_CALL_NOTE;
   }
-  text_parts.push(UNPARSEABLE_ARGS_NOTE);
-  return undefined;
+  if (is_record(block.input) === false) {
+    return UNPARSEABLE_ARGS_NOTE;
+  }
+  const id = typeof block.id === "string" && block.id.length > 0 ? block.id : next_tool_call_id();
+  return { id, name, args: block.input };
 }
 
 function parse_usage(dto: AnthropicUsageDto | undefined): Usage {

@@ -9,6 +9,8 @@ import {
   MAX_ERROR_BODY_CHARS,
   read_success_json,
   to_http_error,
+  tool_call_name,
+  UNNAMED_TOOL_CALL_NOTE,
 } from "./http.js";
 import { ProviderError } from "./types.js";
 import type {
@@ -294,7 +296,11 @@ function next_tool_call_id(): string {
 function parse_tool_calls(raw_calls: OllamaToolCallResponseDto[], content_parts: string[]): ToolCall[] {
   const tool_calls: ToolCall[] = [];
   for (const raw_call of raw_calls) {
-    const name = raw_call.function?.name ?? "";
+    const name = tool_call_name(raw_call.function?.name);
+    if (name === undefined) {
+      content_parts.push(UNNAMED_TOOL_CALL_NOTE);
+      continue;
+    }
     const args = try_normalize_tool_arguments(raw_call.function?.arguments, content_parts);
     if (args === undefined) {
       continue;

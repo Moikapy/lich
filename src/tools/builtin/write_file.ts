@@ -2,7 +2,13 @@ import { mkdir } from "node:fs/promises";
 import path from "node:path";
 import type { JsonSchemaObject } from "../../util/json_schema.js";
 import { write_text_atomic } from "../atomic_write.js";
-import { assert_file_tool_access, capture_errors, require_string_arg, resolve_safe_path } from "../guard.js";
+import {
+  assert_file_tool_access,
+  capture_errors,
+  require_string_arg,
+  resolve_safe_path,
+  with_file_errors,
+} from "../guard.js";
 import type { Tool } from "../types.js";
 
 const parameters: JsonSchemaObject = {
@@ -39,7 +45,7 @@ export const write_file_tool: Tool = {
     capture_errors(async () => {
       const target = require_string_arg(args, "path");
       const content = read_content_arg(args);
-      const output = await write_target(context.work_dir, target, content);
+      const output = await with_file_errors(target, () => write_target(context.work_dir, target, content));
       return { ok: true, output };
     }),
 };

@@ -391,6 +391,53 @@ describe("read/write/edit", () => {
     expect(result.error).toBe("not_found: rw/absent.txt");
   });
 
+  it("file tools name the requested path in file errors, never the absolute one", async () => {
+    const registry = new ToolRegistry();
+    register_builtin_tools(registry);
+    const executor = make_executor(registry);
+    await write_temp(tmp_root, "errs/plain.txt", "x");
+    await write_temp(tmp_root, "errs/readonly.txt", "x");
+    await write_temp(tmp_root, "errs/locked/old.txt", "x");
+    await write_temp(tmp_root, "errs/sealed/in.txt", "x");
+    const long = `errs/${"n".repeat(300)}`;
+    const write = { content: "y" };
+    const edit = { old_string: "x", new_string: "y" };
+    const grep = { pattern: "x" };
+    const cases: Array<[string, string, Record<string, unknown>, string]> = [
+      ["read_file", "errs/sealed/in.txt", {}, "permission_denied"],
+      ["read_file", "errs/plain.txt/child", {}, "not_a_directory"],
+      ["read_file", "errs/locked", {}, "is_a_directory"],
+      ["read_file", long, {}, "ENAMETOOLONG"],
+      ["write_file", "errs/readonly.txt", write, "permission_denied"],
+      // Without the mapping these two name the temp file that write_text_atomic renames.
+      ["write_file", "errs/locked/new.txt", write, "permission_denied"],
+      ["write_file", "errs", write, "is_a_directory"],
+      ["edit_file", "errs/readonly.txt", edit, "permission_denied"],
+      ["edit_file", "errs/locked/old.txt", edit, "permission_denied"],
+      ["edit_file", "errs/absent.txt", edit, "not_found"],
+      ["list_dir", "errs/sealed/in.txt", {}, "permission_denied"],
+      ["grep_files", "errs/absent.txt", grep, "not_found"],
+      ["grep_files", "errs/sealed/in.txt", grep, "permission_denied"],
+      ["disk_usage", "errs/absent.txt", {}, "not_found"],
+      ["disk_usage", "errs/sealed", {}, "permission_denied"],
+      ["disk_usage", "errs/plain.txt", {}, "not_a_directory"],
+    ];
+    chmodSync(path.join(tmp_root, "errs/readonly.txt"), 0o400);
+    chmodSync(path.join(tmp_root, "errs/locked"), 0o500);
+    chmodSync(path.join(tmp_root, "errs/sealed"), 0);
+    try {
+      for (const [name, target, args, reason] of cases) {
+        const result = await executor.execute(name, { path: target, ...args });
+        expect({ name, ...result }).toEqual({ name, ok: false, output: "", error: `${reason}: ${target}` });
+      }
+    } finally {
+      chmodSync(path.join(tmp_root, "errs/locked"), 0o755);
+      chmodSync(path.join(tmp_root, "errs/sealed"), 0o755);
+    }
+    expect(await read_temp(tmp_root, "errs/readonly.txt")).toBe("x");
+    expect(await readdir(path.join(tmp_root, "errs/locked"))).toEqual(["old.txt"]);
+  });
+
   it("read_file does not treat an unsearchable directory as a missing file", async () => {
     const registry = new ToolRegistry();
     register_builtin_tools(registry);
@@ -403,9 +450,7 @@ describe("read/write/edit", () => {
       const read = await executor.execute("read_file", { path: "sealed/secret.txt" });
       expect(read.ok).toBe(false);
       expect(read.output).toBe("");
-      expect(read.error?.startsWith("not_found")).toBe(false);
-      expect(read.error?.includes("EACCES")).toBe(true);
-      expect(read.error?.includes("SECRET_BODY")).toBe(false);
+      expect(read.error).toBe("permission_denied: sealed/secret.txt");
       const listed = await executor.execute("list_dir", { path: ".", depth: 2 });
       expect(listed.ok).toBe(true);
       expect(listed.output).toContain("visible.txt");

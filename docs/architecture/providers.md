@@ -69,6 +69,9 @@ function map_done_reason(done_reason: string | undefined, has_tool_calls: boolea
 All three clients share the same skeleton: resolve auth, build endpoint and
 JSON body from typed DTOs, fetch (injectable `fetch_fn`), throw `ProviderError`
 on non-OK or unparseable bodies, parse the success body into `ChatResult`.
+A tool call without a name is dropped, so it is never sent back in the history,
+and leaves a `[tool call without a name omitted]` note in the content. A call
+without an id gets a generated one.
 They differ in wire mapping.
 
 ### OpenAI-compatible (`src/providers/openai.ts`)
@@ -84,8 +87,8 @@ Roles map 1:1; there is no message restructuring at all.
 | `ToolDefinition` | `{ type: "function", function: { name, description, parameters } }` |
 
 Response parsing: `choices[0].message`, string `arguments` parsed with
-`safe_json_parse` (unparseable args become `{}` plus a
-`[unparseable tool arguments]` note appended to the content), `finish_reason`
+`safe_json_parse` (a call with unparseable args is dropped and leaves a
+`[unparseable tool arguments]` note in the content), `finish_reason`
 mapped `stop`/`tool_calls`/`length` verbatim, missing total tokens recomputed
 as prompt + completion.
 
@@ -119,7 +122,7 @@ Endpoint: `POST {base_url}/api/chat`. Quirks, each deliberate:
 | Aspect | Behavior |
 | --- | --- |
 | Streaming | `stream: false` is always sent; the client wants one complete JSON body. |
-| Tool-call arguments | **JSON objects both ways**: requests send `function.arguments` as an object; responses accept an object, tolerate a JSON string (some proxies send one), and fall back to `{}` with a `[unparseable tool arguments]` note. |
+| Tool-call arguments | **JSON objects both ways**: requests send `function.arguments` as an object; responses accept an object, tolerate a JSON string (some proxies send one); any other call is dropped and leaves a `[unparseable tool arguments]` note. |
 | Tool results | Ollama has no tool-call ids: tool messages are sent 1:1 with `tool_name` (not `tool_call_id` / `name`). Correlation is positional. |
 | Tool-call ids | Ollama returns none, so the client synthesizes `ollama_<base36 time>_<counter>` per call. |
 | `done_reason` | Reports `"stop"` even with tool calls; tool-call presence wins (above). |

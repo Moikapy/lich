@@ -2,6 +2,23 @@
 
 ## Unreleased
 
+- File tools name the path the model asked for when a file cannot be used, e.g.
+  `permission_denied: sealed/secret.txt`. Node's own message showed the absolute
+  path, or the temp file of an atomic write. Text that matched on `EACCES`,
+  `ENOTDIR` or `EISDIR` must match `permission_denied`, `not_a_directory` or
+  `is_a_directory` instead; `grep_files` and `disk_usage` now say `not_found`
+  for a missing path (#302).
+- A tool call that arrives without a name is dropped and leaves a note, as one
+  with unparseable arguments does. It stayed in the history, which providers can
+  refuse on every later turn. Anthropic calls without an id get a generated one
+  (#302).
+- A tool result with `ok: true` and an `error` text is no longer sent to the
+  model as failed, and an empty `error` is ignored. Built-in tools never return
+  this; plugin tools can (#302).
+- `lich --resume ""` (an unset shell variable) is refused instead of opening the
+  only saved session (#302).
+- Ossuary: a pane that throws while the active session changes no longer keeps
+  the other panes from following it (#302).
 - TUI: a second Enter before the input row marks itself busy no longer starts
   another turn on the same transcript. Overlapping turns interleaved user and
   assistant lines in the session file.

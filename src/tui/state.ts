@@ -210,9 +210,9 @@ export function result_preview_text(result: { output: string; error?: string }):
 }
 
 /**
- * `result_preview_text` for a stored tool message. Only failures are stored
- * as `{ok: false, output, error}` JSON (`format_tool_result_content`); any
- * other content, JSON-looking or not, is the raw output.
+ * `result_preview_text` for a stored tool message. Failures, and successes
+ * that carry a note, are stored as `{ok, output, error}` JSON
+ * (`format_tool_result_content`); any other content is the raw output.
  */
 function stored_result_text(content: string): string {
   const parsed = safe_json_parse<unknown>(content);
@@ -220,7 +220,8 @@ function stored_result_text(content: string): string {
     return content;
   }
   const record = parsed as { ok?: unknown; output?: unknown; error?: unknown };
-  if (record.ok !== false || typeof record.output !== "string") {
+  const noted = record.ok === true && typeof record.error === "string" && record.output !== "";
+  if ((record.ok !== false && noted === false) || typeof record.output !== "string") {
     return content;
   }
   return result_preview_text({ output: record.output, error: typeof record.error === "string" ? record.error : undefined });

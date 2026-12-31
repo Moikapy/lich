@@ -20,6 +20,7 @@ import type {
 } from "../providers/types.js";
 import type { BeforeLlmCallInfo, HookContext } from "../plugins/types.js";
 import { ProviderError } from "../providers/types.js";
+import { format_tool_result_content } from "../tools/guard.js";
 import type { ToolContext, ToolResult } from "../tools/types.js";
 import { logger } from "../util/log.js";
 import type { AgentEmitter } from "./events.js";
@@ -89,14 +90,6 @@ function seed_system_prompt(messages: readonly Message[], system_prompt: string 
   }
   const replaced: Message = { role: "system", content: system_prompt };
   return [...history.slice(0, system_index), replaced, ...history.slice(system_index + 1)];
-}
-
-/** Format a tool result the same way the loop stores it on the tool message. */
-export function format_tool_result_content(result: ToolResult): string {
-  if (result.error !== undefined) {
-    return JSON.stringify({ ok: false, output: result.output, error: result.error });
-  }
-  return result.output;
 }
 
 /** Rebuild the tool message that run_tool_calls would push for this call/result. */

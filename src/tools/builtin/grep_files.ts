@@ -10,6 +10,7 @@ import {
   optional_string_arg,
   require_string_arg,
   resolve_safe_path,
+  with_file_errors,
 } from "../guard.js";
 import type { Tool, ToolContext } from "../types.js";
 
@@ -314,14 +315,15 @@ async function run_grep(args: Record<string, unknown>, work_dir: string, signal?
     throw new Error(`unsafe_regex: nested quantifiers are not supported (${pattern})`);
   }
   const matcher = glob.length > 0 ? glob_matcher(glob) : () => true;
-  const root = resolve_safe_path(work_dir, target);
-  assert_file_tool_access(work_dir, root, "read");
-  const root_stat = await stat(root);
   const cap = max_results + 1;
-  const matches =
-    root_stat.isDirectory() === true
-      ? await search_tree(root, work_dir, regex, pattern, matcher, cap, signal)
-      : await collect_file_matches(root, work_dir, regex, pattern, matcher, cap, signal);
+  const matches = await with_file_errors(target, async () => {
+    const root = resolve_safe_path(work_dir, target);
+    assert_file_tool_access(work_dir, root, "read");
+    const root_stat = await stat(root);
+    return root_stat.isDirectory() === true
+      ? search_tree(root, work_dir, regex, pattern, matcher, cap, signal)
+      : collect_file_matches(root, work_dir, regex, pattern, matcher, cap, signal);
+  });
   return finalize_output(matches, max_results);
 }
 

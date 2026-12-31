@@ -250,6 +250,41 @@ export function error_result(err: unknown): ToolResult {
   return { ok: false, output: "", error: message };
 }
 
+/** Stable names for the common file errors; any other code is shown as it is. */
+const FILE_ERROR_NAMES: Readonly<Record<string, string>> = {
+  ENOENT: "not_found",
+  EACCES: "permission_denied",
+  EPERM: "permission_denied",
+  ENOTDIR: "not_a_directory",
+  EISDIR: "is_a_directory",
+};
+
+/**
+ * Node's file errors quote the absolute path, or the temp file of an atomic
+ * write. Name the path the caller asked for instead. Other errors pass through.
+ */
+export function file_error(err: unknown, target: string): unknown {
+  const code = typeof err === "object" && err !== null ? (err as { code?: unknown }).code : undefined;
+  return typeof code === "string" ? new Error(`${FILE_ERROR_NAMES[code] ?? code}: ${target}`) : err;
+}
+
+/** Run file work on `target`, rethrowing failures as `file_error`. */
+export async function with_file_errors<T>(target: string, run: () => Promise<T>): Promise<T> {
+  try {
+    return await run();
+  } catch (err) {
+    throw file_error(err, target);
+  }
+}
+
+/** Content of a tool message: raw output, or JSON when the result carries an error text. */
+export function format_tool_result_content(result: ToolResult): string {
+  if (result.error !== undefined && result.error.length > 0) {
+    return JSON.stringify({ ok: result.ok, output: result.output, error: result.error });
+  }
+  return result.output;
+}
+
 /** Run a tool body, converting thrown errors into failed ToolResults. */
 export async function capture_errors(run: () => Promise<ToolResult>): Promise<ToolResult> {
   try {
