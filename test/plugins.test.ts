@@ -235,6 +235,18 @@ describe("HookedToolRunner", () => {
     expect(seen).toEqual(["denied"]);
   });
 
+  it("summarizes the output of a result whose error text is empty", async () => {
+    const seen: string[] = [];
+    const tool: WrappedToolRunner = { execute: async () => ({ ok: true, output: "kept", error: "" }) };
+    const watcher = plugin_with({
+      after_tool_call: async (info) => {
+        seen.push(info.result_summary);
+      },
+    });
+    await new HookedToolRunner(tool, [watcher]).execute("plugin_tool", {});
+    expect(seen).toEqual(["kept"]);
+  });
+
   it("passes non-blocking calls through and feeds after hooks a summary", async () => {
     const log: string[] = [];
     const { runner, calls } = spy_runner("tool output");

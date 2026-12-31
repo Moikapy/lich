@@ -2,7 +2,6 @@ import { describe, expect, it } from "vitest";
 import { AgentEmitter, type AgentEventBody } from "../src/agent/events.js";
 import type { ChatFn } from "../src/context/compressor.js";
 import {
-  format_tool_result_content,
   history_after_abort,
   history_after_run_error,
   note_partial_messages,
@@ -15,6 +14,7 @@ import {
   type ToolRunner,
 } from "../src/agent/loop.js";
 import { ProviderError, type ChatResult, type Message, type ToolCall } from "../src/providers/types.js";
+import { format_tool_result_content } from "../src/tools/guard.js";
 
 function result(content: string, calls?: ToolCall[]): ChatResult {
   return {
@@ -718,6 +718,19 @@ describe("run_conversation", () => {
       { id: "t1", name: "shell", args: {} },
       { ok: false, output: "raw failure" },
     ).is_error).toBe(true);
+  });
+
+  it("does not report a successful result as failed when it carries an error text", async () => {
+    const call = { id: "t1", name: "plugin_tool", args: {} };
+    const empty = tool_message_from_result(call, { ok: true, output: "kept", error: "" });
+    expect(empty.content).toBe("kept");
+    expect(empty.is_error).toBeUndefined();
+    const noted = tool_message_from_result(call, { ok: true, output: "kept", error: "note" });
+    expect(JSON.parse(noted.content)).toEqual({ ok: true, output: "kept", error: "note" });
+    expect(noted.is_error).toBeUndefined();
+    const failed = tool_message_from_result(call, { ok: false, output: "partial", error: "bad" });
+    expect(JSON.parse(failed.content)).toEqual({ ok: false, output: "partial", error: "bad" });
+    expect(failed.is_error).toBe(true);
   });
 
   it("does not consume extra turns for tool execution", async () => {

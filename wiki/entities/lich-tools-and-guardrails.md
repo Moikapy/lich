@@ -49,7 +49,7 @@ It also:
 
 - **Hooks have no timeout.**
 - **`docs_read` resolves its root from `process.cwd()`** and memoizes it globally.
-- **Permission errors show the absolute path**, because Node's message is passed through (#302).
+- **`path_escape` errors name the absolute work dir.** Other file errors name only the path the model asked for since #302 (`with_file_errors` in `src/tools/guard.ts`).
 
 These holes are why the embedded profile starts with no builtins at all; see [[embedded-safety-profile]].
 

@@ -9,6 +9,7 @@ import {
   optional_number_arg,
   optional_string_arg,
   resolve_safe_path,
+  with_file_errors,
 } from "../guard.js";
 import type { Tool } from "../types.js";
 
@@ -116,9 +117,11 @@ export const list_dir_tool: Tool = {
     capture_errors(async () => {
       const target = optional_string_arg(args, "path", ".");
       const depth = clamp_depth(optional_number_arg(args, "depth", 1));
-      const root = resolve_safe_path(context.work_dir, target);
-      assert_file_tool_access(context.work_dir, root, "read");
-      const lines = await collect_lines(root, depth, context.work_dir);
+      const lines = await with_file_errors(target, async () => {
+        const root = resolve_safe_path(context.work_dir, target);
+        assert_file_tool_access(context.work_dir, root, "read");
+        return collect_lines(root, depth, context.work_dir);
+      });
       return { ok: true, output: lines.join("\n") };
     }),
 };

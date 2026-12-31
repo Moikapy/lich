@@ -38,7 +38,7 @@ Since #154, an optional `models` block names provider chains per role (`src/agen
 - **No `cache_control`.** See [[prompt-cache-tiers]].
 - **Content is string-only,** so there is no vision.
 - **An `overflow` error fails over** instead of compressing and retrying.
-- **P-9:** the "jitter" is deterministic, and there is no memory of provider health. A missing OpenAI tool id is now generated (`src/providers/openai.ts:282@13d1d98`), but a missing tool *name* still becomes `""` in all three clients (#302).
+- **P-9:** the "jitter" is deterministic, and there is no memory of provider health. All three clients generate a missing tool id, and since #302 they drop a call without a *name* and leave a note. When that was the only call, the run ends there with the note, as it does for unparseable arguments.
 - **About 150 lines of duplicated HTTP and error helpers** across the three clients. This is the one DRY fix recommended in [[0004-dry-policy]].
 
 Related: [[lich-agent-loop]], [[lich-vs-hermes]].

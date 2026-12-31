@@ -137,6 +137,13 @@ export async function to_http_error(
   });
 }
 
+export const UNNAMED_TOOL_CALL_NOTE = "[tool call without a name omitted]";
+
+/** Tool name from a response; undefined when missing or blank, which no provider accepts back. */
+export function tool_call_name(raw: unknown): string | undefined {
+  return typeof raw === "string" && raw.trim().length > 0 ? raw : undefined;
+}
+
 /** Plain object. Arrays are objects in JS, but tool arguments must be records. */
 export function is_record(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && Array.isArray(value) === false;

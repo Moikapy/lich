@@ -1,4 +1,4 @@
-import { describe, expect, it, beforeEach } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   bind_active_session,
   get_active_session,
@@ -20,6 +20,10 @@ describe("resume_banner_line", () => {
 describe("active_session bridge", () => {
   beforeEach(() => {
     reset_active_session();
+  });
+
+  afterEach(() => {
+    vi.restoreAllMocks();
   });
 
   it("publishes bindings with monotonically increasing seq", () => {
@@ -49,16 +53,21 @@ describe("active_session bridge", () => {
     expect(got).toBe("late");
   });
 
-  it("keeps a published binding when a subscriber throws", () => {
-    subscribe_active_session(() => {
-      throw new Error("pane failed");
-    });
-    expect(() => bind_active_session({ session_id: "kept", source: "create" })).toThrow("pane failed");
-    let seen: string | undefined;
-    subscribe_active_session((binding) => {
-      seen = binding.session_id;
-    });
-    expect(seen).toBe("kept");
+  it("logs a subscriber that throws and still tells the others", () => {
+    const log = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    const failure = new Error("pane failed");
+    const broken = (): void => {
+      throw failure;
+    };
+    const seen: string[] = [];
+    subscribe_active_session(broken);
+    subscribe_active_session((binding) => seen.push(binding.session_id));
+    expect(bind_active_session({ session_id: "kept", source: "create" }).seq).toBe(1);
+    expect(seen).toEqual(["kept"]);
     expect(get_active_session()).toMatchObject({ session_id: "kept", source: "create", seq: 1 });
+    // The replay to a late subscriber must not cost it its unsubscribe function.
+    const stop = subscribe_active_session(broken);
+    expect(log.mock.calls.map((call) => call[1])).toEqual([failure, failure]);
+    stop();
   });
 });

@@ -4,10 +4,10 @@ import { write_text_atomic } from "../atomic_write.js";
 import {
   assert_file_tool_access,
   capture_errors,
-  is_enoent,
   optional_boolean_arg,
   require_string_arg,
   resolve_safe_path,
+  with_file_errors,
 } from "../guard.js";
 import type { Tool } from "../types.js";
 
@@ -43,15 +43,7 @@ async function apply_edit(
 ): Promise<{ output: string; replaced: number }> {
   const file_path = resolve_safe_path(work_dir, target, true);
   assert_file_tool_access(work_dir, file_path, "write");
-  let content: string;
-  try {
-    content = await readFile(file_path, "utf8");
-  } catch (err) {
-    if (is_enoent(err) === true) {
-      throw new Error(`not_found: ${target}`);
-    }
-    throw err;
-  }
+  const content = await readFile(file_path, "utf8");
   const occurrences = count_occurrences(content, old_string);
   if (occurrences === 0) {
     throw new Error("old_string_not_found");
@@ -78,7 +70,9 @@ export const edit_file_tool: Tool = {
         throw new Error("missing_arg: new_string");
       }
       const replace_all = optional_boolean_arg(args, "replace_all", false);
-      const result = await apply_edit(context.work_dir, target, old_string, new_raw, replace_all);
+      const result = await with_file_errors(target, () =>
+        apply_edit(context.work_dir, target, old_string, new_raw, replace_all),
+      );
       return { ok: true, output: result.output };
     }),
 };

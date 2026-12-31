@@ -220,6 +220,34 @@ describe("openai compat provider", () => {
     expect(new Set(ids).size).toBe(3);
   });
 
+  it("drops a tool call without a name and leaves a note", async () => {
+    const { fetch_fn } = mock_fetch(() => ({
+      status: 200,
+      body: {
+        choices: [
+          {
+            message: {
+              role: "assistant",
+              content: "",
+              tool_calls: [
+                { id: "missing", type: "function", function: { arguments: "{}" } },
+                { id: "empty", type: "function", function: { name: "", arguments: "{}" } },
+                { id: "blank", type: "function", function: { name: "  ", arguments: "{not json" } },
+                { id: "null", type: "function", function: { name: null, arguments: "{}" } },
+                { id: "ok", type: "function", function: { name: "list_dir", arguments: "{}" } },
+              ],
+            },
+            finish_reason: "tool_calls",
+          },
+        ],
+      },
+    }));
+    const provider = new OpenAICompatProvider(openai_config({ fetch_fn }));
+    const result = await provider.chat([{ role: "user", content: "go" }], [SAMPLE_TOOL]);
+    expect(result.message.tool_calls).toEqual([{ id: "ok", name: "list_dir", args: {} }]);
+    expect(result.message.content.split("\n")).toEqual(Array(4).fill("[tool call without a name omitted]"));
+  });
+
   it("does not execute a tool call whose arguments are a JSON array or scalar", async () => {
     const { fetch_fn } = mock_fetch(() => ({
       status: 200,
@@ -783,6 +811,52 @@ describe("anthropic provider", () => {
     const result = await provider.chat([{ role: "user", content: "go" }], [SAMPLE_TOOL]);
     expect(result.message.tool_calls).toEqual([{ id: "ok", name: "list_dir", args: { path: "." } }]);
     expect(result.message.content.split("[unparseable tool arguments]")).toHaveLength(3);
+  });
+
+  it("drops a tool_use block without a name and tells the model in the replayed turn", async () => {
+    const { fetch_fn, requests } = mock_fetch(() => ({
+      status: 200,
+      body: {
+        content: [
+          { type: "thinking", thinking: "hm", signature: "sig" },
+          { type: "tool_use", id: "missing", input: {} },
+          { type: "tool_use", id: "blank", name: " ", input: {} },
+        ],
+        stop_reason: "tool_use",
+      },
+    }));
+    const provider = new AnthropicProvider(anthropic_config({ fetch_fn }));
+    const first = await provider.chat([{ role: "user", content: "go" }], [SAMPLE_TOOL]);
+    expect(first.message.tool_calls).toBeUndefined();
+    const note = "[tool call without a name omitted]";
+    expect(first.message.content).toBe(`${note}\n${note}`);
+
+    await provider.chat([{ role: "user", content: "go" }, first.message, { role: "user", content: "again" }], [SAMPLE_TOOL]);
+    const replayed = request_json(requests[1]!) as { messages: Array<{ content: unknown }> };
+    expect(replayed.messages[1]!.content).toEqual([
+      { type: "thinking", thinking: "hm", signature: "sig" },
+      { type: "text", text: note },
+      { type: "text", text: note },
+    ]);
+  });
+
+  it("gives tool_use blocks without an id a unique non-empty id", async () => {
+    const { fetch_fn } = mock_fetch(() => ({
+      status: 200,
+      body: {
+        content: [
+          { type: "tool_use", name: "list_dir", input: {} },
+          { type: "tool_use", id: "", name: "list_dir", input: {} },
+        ],
+        stop_reason: "tool_use",
+      },
+    }));
+    const provider = new AnthropicProvider(anthropic_config({ fetch_fn }));
+    const result = await provider.chat([{ role: "user", content: "go" }], [SAMPLE_TOOL]);
+    const ids = (result.message.tool_calls ?? []).map((call) => call.id);
+    expect(ids).toHaveLength(2);
+    expect(ids.every((id) => /^[a-zA-Z0-9_-]+$/.test(id))).toBe(true);
+    expect(new Set(ids).size).toBe(2);
   });
 
   it("omits executable tool calls when tool_use input is not an object", async () => {

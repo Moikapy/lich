@@ -10,6 +10,7 @@ import {
   optional_number_arg,
   optional_string_arg,
   resolve_safe_path,
+  with_file_errors,
 } from "../guard.js";
 import type { Tool, ToolContext } from "../types.js";
 import { clamp_int_arg } from "./fetch_url.js";
@@ -81,9 +82,11 @@ function format_usage(usage: DirEntry[], max_entries: number): string {
 async function run_disk_usage(args: Record<string, unknown>, work_dir: string): Promise<string> {
   const target = optional_string_arg(args, "path", ".");
   const max_entries = clamp_int_arg(args, "max_entries", DEFAULT_MAX_ENTRIES, MAX_MAX_ENTRIES);
-  const root = resolve_safe_path(work_dir, target);
-  assert_file_tool_access(work_dir, root, "read");
-  const usage = await measure_entries(root, work_dir);
+  const usage = await with_file_errors(target, async () => {
+    const root = resolve_safe_path(work_dir, target);
+    assert_file_tool_access(work_dir, root, "read");
+    return measure_entries(root, work_dir);
+  });
   if (usage === null) {
     throw new Error("du_unavailable");
   }

@@ -1,7 +1,12 @@
-import { clamp_output, error_result, with_timeout, DEFAULT_TOOL_TIMEOUT_MS } from "./guard.js";
+import {
+  clamp_output,
+  DEFAULT_TOOL_TIMEOUT_MS,
+  error_result,
+  format_tool_result_content,
+  with_timeout,
+} from "./guard.js";
 import { default_tool_context, ToolRegistry } from "./registry.js";
 import { logger } from "../util/log.js";
-import { safe_stringify } from "../util/json.js";
 import type { Tool, ToolContext, ToolResult } from "./types.js";
 
 export interface ExecutorDefaults {
@@ -76,9 +81,6 @@ export class ToolExecutor {
 
   /** Render a result for a tool-role message: JSON on error, raw output otherwise. */
   static format_result(result: ToolResult): string {
-    if (result.error !== undefined && result.error.length > 0) {
-      return safe_stringify({ ok: result.ok, output: result.output, error: result.error });
-    }
-    return result.output;
+    return format_tool_result_content(result);
   }
 }

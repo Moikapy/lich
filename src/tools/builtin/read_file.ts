@@ -4,10 +4,10 @@ import {
   assert_file_tool_access,
   capture_errors,
   clamp_output,
-  is_enoent,
   optional_number_arg,
   require_string_arg,
   resolve_safe_path,
+  with_file_errors,
 } from "../guard.js";
 import type { Tool } from "../types.js";
 
@@ -46,14 +46,7 @@ export const read_file_tool: Tool = {
   execute: async (args, context) =>
     capture_errors(async () => {
       const target = require_string_arg(args, "path");
-      try {
-        const output = await read_target(args, context.work_dir, target);
-        return { ok: true, output };
-      } catch (err) {
-        if (is_enoent(err) === true) {
-          return { ok: false, output: "", error: `not_found: ${target}` };
-        }
-        throw err;
-      }
+      const output = await with_file_errors(target, () => read_target(args, context.work_dir, target));
+      return { ok: true, output };
     }),
 };

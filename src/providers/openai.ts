@@ -8,6 +8,8 @@ import {
   is_record,
   read_success_json,
   to_http_error,
+  tool_call_name,
+  UNNAMED_TOOL_CALL_NOTE,
 } from "./http.js";
 import { ProviderError } from "./types.js";
 import type {
@@ -274,13 +276,18 @@ function parse_assistant_message(
   }
   const tool_calls: ToolCall[] = [];
   for (const raw_call of raw_calls) {
+    const name = tool_call_name(raw_call.function?.name);
+    if (name === undefined) {
+      content_parts.push(UNNAMED_TOOL_CALL_NOTE);
+      continue;
+    }
     const raw_arguments = raw_call.function?.arguments ?? "";
     const parsed_arguments =
       raw_arguments === "" ? {} : safe_json_parse<Record<string, unknown>>(raw_arguments);
     if (is_record(parsed_arguments) === true) {
       tool_calls.push({
         id: typeof raw_call.id === "string" && raw_call.id.length > 0 ? raw_call.id : next_tool_call_id(),
-        name: raw_call.function?.name ?? "",
+        name,
         args: parsed_arguments,
       });
     } else {

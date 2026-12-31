@@ -240,8 +240,8 @@ The loop has an explicit asymmetry between provider errors and tool errors:
 - **Tool errors are data, not exceptions.** `run_tool_calls` maps a failed
   `ToolResult` onto a `tool` message with `is_error: true` and content built
   by `format_tool_result_content`:
-  `JSON.stringify({ ok: false, output, error })` on failure, raw `output`
-  otherwise. The model sees the error text and can adapt (retry with
+  `JSON.stringify({ ok, output, error })` when there is an error text, raw
+  `output` otherwise. The model sees the error text and can adapt (retry with
   different arguments, tell the user, pick another tool). A tool failing
   never stops the run.
 

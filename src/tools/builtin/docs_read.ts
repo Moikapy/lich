@@ -6,6 +6,7 @@ import type { JsonSchemaObject } from "../../util/json_schema.js";
 import {
   capture_errors,
   clamp_output,
+  file_error,
   is_enoent,
   optional_number_arg,
   require_string_arg,
@@ -243,7 +244,7 @@ export const docs_read_tool: Tool = {
         if (is_enoent(err) === true) {
           return { ok: false, output: "", error: not_found_error(target, files) };
         }
-        throw err;
+        throw file_error(err, target);
       }
     }),
 };
