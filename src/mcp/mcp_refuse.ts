@@ -115,24 +115,64 @@ function refuse_pkg_dlx(base: string, args: readonly string[]): string | undefin
   return undefined;
 }
 
-function refuse_env_chain(args: readonly string[]): string | undefined {
-  for (const arg of args) {
-    if (arg.startsWith("-") === true) {
-      if (arg === "-S" || arg.startsWith("-S") === true || arg === "--split-string" || arg.startsWith("--split-string=") === true) {
-        return "refused env -S / --split-string";
-      }
+/** GNU `env` options whose value is the next argv entry when not `--opt=value`. */
+const ENV_VALUE_FLAGS = new Set(["-u", "--unset", "-C", "--chdir"]);
+
+function is_env_split_flag(arg: string): boolean {
+  return arg === "-S" || arg.startsWith("-S") === true || arg === "--split-string" || arg.startsWith("--split-string=") === true;
+}
+
+/** Skip `env` flags and NAME=VALUE pairs; the next token is COMMAND. */
+function split_env_command(args: readonly string[]): { refused?: string; command?: string; rest: readonly string[] } {
+  let index = 0;
+  while (index < args.length) {
+    const arg = args[index];
+    if (arg === undefined) {
+      break;
+    }
+    if (arg === "--") {
+      index += 1;
+      break;
+    }
+    if (is_env_split_flag(arg) === true) {
+      return { refused: "refused env -S / --split-string", rest: [] };
+    }
+    if (arg.startsWith("-") === true && arg !== "-") {
+      index += ENV_VALUE_FLAGS.has(arg) === true ? 2 : 1;
       continue;
     }
-    if (arg.includes("=") === true) {
+    if (arg === "-" || arg.includes("=") === true) {
+      index += 1;
       continue;
     }
-    const base = base_of(arg);
-    if (DOWNLOADERS.has(base) === true || SHELLS.has(base) === true) {
-      return `refused env → '${base}'`;
-    }
-    return undefined;
+    return { command: arg, rest: args.slice(index + 1) };
   }
-  return undefined;
+  const command = args[index];
+  if (command === undefined) {
+    return { rest: [] };
+  }
+  return { command, rest: args.slice(index + 1) };
+}
+
+/** Peel `env` wrappers so the real COMMAND is checked for shells and eval flags. */
+function unwrap_env_command(
+  command: string,
+  args: readonly string[],
+): { refused: string } | { command: string; args: readonly string[] } {
+  let current = command;
+  let current_args = args;
+  while (base_of(current) === "env") {
+    const split = split_env_command(current_args);
+    if (split.refused !== undefined) {
+      return { refused: split.refused };
+    }
+    if (split.command === undefined) {
+      return { command: current, args: current_args };
+    }
+    current = split.command;
+    current_args = split.rest;
+  }
+  return { command: current, args: current_args };
 }
 
 function refuse_arg_downloaders(args: readonly string[]): string | undefined {
@@ -163,21 +203,38 @@ export function refuse_stdio_command(command: string, args: readonly string[] = 
   if (command.length === 0 || command.trim() !== command || /\s/.test(command) === true) {
     return "refused mcp command";
   }
-  const base = base_of(command);
+  const via_env = base_of(command) === "env";
+  let current = command;
+  let current_args = args;
+  if (via_env === true) {
+    const unwrapped = unwrap_env_command(command, args);
+    if ("refused" in unwrapped) {
+      return unwrapped.refused;
+    }
+    current = unwrapped.command;
+    current_args = unwrapped.args;
+    if (base_of(current) === "env") {
+      return refuse_arg_downloaders(args);
+    }
+    if (current.includes("://") === true) {
+      return "refused url; only a local binary is allowed";
+    }
+    if (SHELL_META.test(current) === true) {
+      return "refused shell metacharacters in mcp command";
+    }
+  }
+  const base = base_of(current);
   if (DOWNLOADERS.has(base) === true) {
-    return `refused download command '${base}'`;
+    return via_env === true ? `refused env → '${base}'` : `refused download command '${base}'`;
   }
   if (SHELLS.has(base) === true) {
-    return `refused shell '${base}'`;
-  }
-  if (base === "env") {
-    return refuse_env_chain(args) ?? refuse_arg_downloaders(args);
+    return via_env === true ? `refused env → '${base}'` : `refused shell '${base}'`;
   }
   return (
-    refuse_bun_x(base, args) ??
-    refuse_pkg_dlx(base, args) ??
-    refuse_eval_args(base, args) ??
-    refuse_arg_downloaders(args)
+    refuse_bun_x(base, current_args) ??
+    refuse_pkg_dlx(base, current_args) ??
+    refuse_eval_args(base, current_args) ??
+    refuse_arg_downloaders(current_args)
   );
 }
 
