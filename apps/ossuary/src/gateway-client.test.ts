@@ -1,5 +1,11 @@
 import { describe, expect, it, vi, beforeEach, afterEach } from "vitest";
-import { fetch_health, request_gateway, subscribe_notifications } from "./gateway-client";
+import {
+  fetch_health,
+  get_connection_info,
+  on_connection,
+  request_gateway,
+  subscribe_notifications,
+} from "./gateway-client";
 
 describe("gateway-client", () => {
   const requestGateway = vi.fn();
@@ -42,5 +48,21 @@ describe("gateway-client", () => {
     const handler = vi.fn();
     expect(subscribe_notifications(handler)).toBe(unsub);
     expect(onNotification).toHaveBeenCalledWith(handler);
+  });
+
+  it("fails closed when the preload bridge is missing", async () => {
+    Reflect.deleteProperty(window, "ossuary");
+    await expect(get_connection_info()).resolves.toEqual({
+      status: "error",
+      error: "preload bridge missing",
+    });
+    const seen: Array<{ status: string; error?: string }> = [];
+    const stop = on_connection((info) => {
+      seen.push(info);
+    });
+    expect(seen).toEqual([{ status: "error", error: "preload bridge missing" }]);
+    expect(stop()).toBeUndefined();
+    await expect(request_gateway("health", {})).rejects.toThrow("preload bridge missing");
+    expect(subscribe_notifications(() => undefined)()).toBeUndefined();
   });
 });

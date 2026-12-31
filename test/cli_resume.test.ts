@@ -78,6 +78,10 @@ describe("parse_args --resume", () => {
     expect(() => parse_args(["--resume"])).toThrow("--resume requires a value");
   });
 
+  it("requires a path for --config", () => {
+    expect(() => parse_args(["--config"])).toThrow("--config requires a path");
+  });
+
   it("includes --resume in usage via --help path", async () => {
     const chunks: string[] = [];
     const original = process.stdout.write.bind(process.stdout);

@@ -16,6 +16,7 @@ import {
   set_url_guard_fetch,
 } from "../src/tools/url_guard.js";
 import { fetch_url_tool } from "../src/tools/builtin/fetch_url.js";
+import { http_request_tool } from "../src/tools/builtin/http_request.js";
 import { scrub_spawn_env } from "../src/tools/builtin/terminal.js";
 import { read_clamped_text } from "../src/tools/read_clamped.js";
 import { grep_files_tool } from "../src/tools/builtin/grep_files.js";
@@ -135,6 +136,7 @@ describe("S-2 SSRF helpers", () => {
       "::FFFF:10.1.2.3",
       "fe80::1",
       "FE80::1",
+      "fe80::1%eth0",
       "febf::1",
       "fc00::1",
       "fd12:3456::1",
@@ -172,6 +174,8 @@ describe("S-2 SSRF helpers", () => {
       "::ffff:192.167.255.255",
       "::ffff:223.255.255.255",
       "64:ff9b::808:808",
+      "64:ff9b::8.8.8.8",
+      "::ffff:0:808:808",
       "2002:808:808::",
       "2001:4860:4860::8888",
       "fe00::1",
@@ -199,7 +203,18 @@ describe("S-2 SSRF helpers", () => {
       "2002:7f00:1::",
       "2002:a9fe:a9fe::1",
       "2002:0a00:1::",
+      "2002:c0a8:101::",
+      "64:ff9b::c0a8:101",
+      "64:ff9b::169.254.169.254",
+      "::ffff:0:c0a8:101",
     ];
+    for (const address of blocked) {
+      expect(is_blocked_ip(address), address).toBe(true);
+    }
+  });
+
+  it("blocks IPv4-compatible IPv6 literals, including a public IPv4 in ::/96", () => {
+    const blocked = ["::127.0.0.1", "::7f00:1", "::10.0.0.1", "0:0:0:0:0:0:10.0.0.1", "::8.8.8.8"];
     for (const address of blocked) {
       expect(is_blocked_ip(address), address).toBe(true);
     }
@@ -222,6 +237,7 @@ describe("S-2 SSRF helpers", () => {
     await expect(resolve_public_ip("::ffff:127.0.0.1")).rejects.toThrow(/blocked_url/);
     await expect(resolve_public_ip("::ffff:7f00:1")).rejects.toThrow("blocked_url: ::ffff:7f00:1");
     await expect(resolve_public_ip("[::ffff:7f00:1]")).rejects.toThrow("blocked_url: ::ffff:7f00:1");
+    await expect(resolve_public_ip("[::7f00:1]")).rejects.toThrow(/blocked_url/);
     await expect(resolve_public_ip("100.64.0.1")).rejects.toThrow(/blocked_url/);
     await expect(resolve_public_ip("172.16.0.1")).rejects.toThrow(/blocked_url/);
     await expect(resolve_public_ip("192.168.1.20")).rejects.toThrow(/blocked_url: 192\.168\.1\.20/);
@@ -357,6 +373,37 @@ describe("S-2 SSRF helpers", () => {
     }
   });
 
+  it("cancels an unfinished image body that fetch_url refuses", async () => {
+    const saved = process.env["LICH_ALLOW_PRIVATE_URLS"];
+    process.env["LICH_ALLOW_PRIVATE_URLS"] = "1";
+    let closed = false;
+    const server = createServer((request, response) => {
+      response.writeHead(200, { "content-type": "image/png" });
+      response.write("PNG_SECRET_BYTES");
+      request.on("close", () => {
+        closed = true;
+      });
+    });
+    const base = `http://127.0.0.1:${await listen_local(server)}`;
+    try {
+      const image = await fetch_url_tool.execute(
+        { url: `${base}/pic.png` },
+        { work_dir: process.cwd(), env: {} },
+      );
+      expect(image.ok).toBe(false);
+      expect(image.output).toBe("");
+      expect(image.error).toBe("unsupported_content_type: image/png");
+      expect(image.error).not.toContain("PNG_SECRET_BYTES");
+      await wait_until(() => closed);
+    } finally {
+      server.closeAllConnections();
+      await new Promise<void>((resolve) => {
+        server.close(() => resolve());
+      });
+      restore_private_url_env(saved);
+    }
+  });
+
   it("survives bodiless and invalid statuses on the pinned path", async () => {
     const saved = process.env["LICH_ALLOW_PRIVATE_URLS"];
     process.env["LICH_ALLOW_PRIVATE_URLS"] = "1";
@@ -372,6 +419,9 @@ describe("S-2 SSRF helpers", () => {
         expect(await response.text()).toBe("");
       }
       await expect(safe_fetch(`${base}/999`)).rejects.toThrow();
+      const empty = await http_request_tool.execute({ url: `${base}/204` }, { work_dir: process.cwd(), env: {} });
+      expect(empty.ok).toBe(true);
+      expect(empty.output).toContain("# status 204");
     } finally {
       server.closeAllConnections();
       await new Promise<void>((resolve) => {

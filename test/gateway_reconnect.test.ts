@@ -161,14 +161,14 @@ afterEach(() => {
 });
 
 describe("discord reconnect", () => {
-  it("stops on fatal close 4010 and does not schedule another attempt", async () => {
+  it.each([4004, 4010, 4011, 4012, 4013, 4014])("stops on fatal close %i and does not schedule another attempt", async (code) => {
     remember_env();
     process.env.LICH_DISCORD_BOT_TOKEN = "fixture-discord-token";
     vi.stubGlobal("WebSocket", FakeSocket);
     const adapter = create_discord_adapter(adapter_params());
     await adapter.start();
     const socket = await wait_for_socket(0);
-    socket.server_close(4010);
+    socket.server_close(code);
     await settle();
     expect(sleep_state.delays).toEqual([]);
     expect(FakeSocket.sockets).toHaveLength(1);

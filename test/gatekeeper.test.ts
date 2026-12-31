@@ -523,12 +523,18 @@ describe("gatekeeper plugin", () => {
     await writeFile(path.join(tmp_root, ".lich", "skills", "note.md"), "keep\n");
     await link(path.join(tmp_root, ".env"), path.join(tmp_root, "innocent.txt"));
     await link(path.join(tmp_root, ".lich", "config.json"), path.join(tmp_root, "public.json"));
+    await link(path.join(tmp_root, ".lich", "profiles", "home.json"), path.join(tmp_root, "soul.json"));
     await symlink(path.join(tmp_root, ".env"), path.join(tmp_root, "alias.envlink"));
+    await symlink(path.join(tmp_root, ".lich", "config.json"), path.join(tmp_root, "config_alias.json"));
+    await symlink(path.join(tmp_root, ".lich", "profiles", "home.json"), path.join(tmp_root, "soul_alias.json"));
     const blocked = [
       ".lich/config.json",
       ".lich/profiles/home.json",
       "alias.envlink",
+      "config_alias.json",
+      "soul_alias.json",
       "public.json",
+      "soul.json",
     ];
     for (const rel of blocked) {
       const result = await executor.execute("git_commit", { message: "leak", paths: [rel] }, { work_dir: tmp_root, env: {} });
@@ -556,6 +562,40 @@ describe("gatekeeper plugin", () => {
     expect(skill.out).toBe("keep\n");
   });
 
+  it("reports git_add_failed and leaves HEAD unchanged when the index cannot be written", async () => {
+    const executor = commit_executor();
+    await writeFile(path.join(tmp_root, "note.txt"), "content\n");
+    await rm(path.join(tmp_root, ".git", "index"), { force: true });
+    await mkdir(path.join(tmp_root, ".git", "index"));
+    const result = await executor.execute(
+      "git_commit",
+      { message: "m", paths: ["note.txt"] },
+      { work_dir: tmp_root, env: {} },
+    );
+    expect(result.ok).toBe(false);
+    expect(result.error?.startsWith("git_add_failed:")).toBe(true);
+    expect((await git(tmp_root, ["rev-list", "--count", "HEAD"])).out.trim()).toBe("1");
+  });
+
+  it("reports git_commit_failed when add succeeds but there is nothing new to commit", async () => {
+    const executor = commit_executor();
+    await writeFile(path.join(tmp_root, "note.txt"), "content\n");
+    const first = await executor.execute(
+      "git_commit",
+      { message: "add note", paths: ["note.txt"] },
+      { work_dir: tmp_root, env: {} },
+    );
+    expect(first.ok).toBe(true);
+    const second = await executor.execute(
+      "git_commit",
+      { message: "again", paths: ["note.txt"] },
+      { work_dir: tmp_root, env: {} },
+    );
+    expect(second.ok).toBe(false);
+    expect(second.error?.startsWith("git_commit_failed:")).toBe(true);
+    expect((await git(tmp_root, ["rev-list", "--count", "HEAD"])).out.trim()).toBe("2");
+  });
+
   it("does not run an executable post-commit hook", async () => {
     const marker = path.join(tmp_root, "hook-ran");
     const hook = path.join(tmp_root, ".git", "hooks", "post-commit");
@@ -569,6 +609,47 @@ describe("gatekeeper plugin", () => {
     );
     expect(result.ok).toBe(true);
     await expect(access(marker)).rejects.toThrow();
+  });
+
+  it("ignores a repo core.hooksPath that would run pre-commit and post-commit", async () => {
+    const marker = path.join(tmp_root, "custom-hook-ran");
+    const hooks_dir = path.join(tmp_root, ".githooks");
+    await mkdir(hooks_dir);
+    await git(tmp_root, ["config", "core.hooksPath", ".githooks"]);
+    await writeFile(path.join(hooks_dir, "pre-commit"), "#!/bin/sh\nexit 1\n");
+    await writeFile(path.join(hooks_dir, "post-commit"), `#!/bin/sh\ntouch ${JSON.stringify(marker)}\n`);
+    await chmod(path.join(hooks_dir, "pre-commit"), 0o755);
+    await chmod(path.join(hooks_dir, "post-commit"), 0o755);
+    await writeFile(path.join(tmp_root, "committed.txt"), "content");
+    const result = await commit_executor().execute(
+      "git_commit",
+      { message: "add committed", paths: ["committed.txt"] },
+      { work_dir: tmp_root, env: {} },
+    );
+    expect(result.ok).toBe(true);
+    await expect(access(marker)).rejects.toThrow();
+    const count = await git(tmp_root, ["rev-list", "--count", "HEAD"]);
+    expect(count.out.trim()).toBe("2");
+  });
+
+  it("commits only the named paths when another file is already staged", async () => {
+    await writeFile(path.join(tmp_root, "committed.txt"), "keep\n");
+    await writeFile(path.join(tmp_root, "extra.txt"), "STAGED_SECRET_MARKER\n");
+    const staged = await git(tmp_root, ["add", "--", "extra.txt"]);
+    expect(staged.code).toBe(0);
+    const result = await commit_executor().execute(
+      "git_commit",
+      { message: "add committed", paths: ["committed.txt"] },
+      { work_dir: tmp_root, env: {} },
+    );
+    expect(result.ok).toBe(true);
+    const files = await git(tmp_root, ["show", "--name-only", "--format=", "HEAD"]);
+    expect(files.out).toContain("committed.txt");
+    expect(files.out).not.toContain("extra.txt");
+    const shown = await git(tmp_root, ["show", "--format=", "HEAD"]);
+    expect(shown.out).not.toContain("STAGED_SECRET_MARKER");
+    const cached = await git(tmp_root, ["diff", "--cached", "--name-only"]);
+    expect(cached.out).toContain("extra.txt");
   });
 
   it("kills a live git child when the tool signal aborts", async () => {
