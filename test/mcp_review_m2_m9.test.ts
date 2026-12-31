@@ -522,17 +522,19 @@ describe("mcp spawn failures", () => {
   });
 
   it.skipIf(process.versions.bun !== undefined)(
-    "marks the Node pipe closed when stdin is written after the child exits",
+    "marks the Node pipe closed when the child has closed its stdin",
     async () => {
       const rejections: unknown[] = [];
       const on_rejection = (error: unknown): void => {
         rejections.push(error);
       };
       process.on("unhandledRejection", on_rejection);
-      const child = node_line_child(process.execPath, ["-e", "process.exit(0)"]);
+      // The child stays alive: after an exit, Node may drop stdin before the write can fail.
+      const script = "require('node:fs').closeSync(0); console.log('closed'); setInterval(() => undefined, 1000);";
+      const child = node_line_child(process.execPath, ["-e", script]);
       try {
-        await expect(child.read_line()).resolves.toBeUndefined();
-        child.write_line("after-exit");
+        await expect(child.read_line()).resolves.toBe("closed");
+        child.write_line("unread");
         await vi.waitFor(() => {
           expect(child.failed()).toBe("mcp closed the pipe");
         });
