@@ -1,7 +1,7 @@
 ---
 title: Lich config layers (global, profile, project)
 created: 2026-10-05
-updated: 2026-10-19
+updated: 2026-12-30
 type: entity
 tags: [config, cli, security]
 sources: ["#117", "#170", "#171", "#172", "#176"]
@@ -45,7 +45,7 @@ Creating `~/.lich/config.json` hides the legacy `~/.config/lich/config.json` for
 
 ## Guard
 
-File tools refuse `.lich/config.json` and `.lich/profiles/` for reads and writes (`src/tools/guard.ts:83@0826623`). `list_dir` and `disk_usage` check their root and skip denied entries (`file_tool_denied`, `src/tools/guard.ts:100@0826623`). With `work_dir` = home these paths are the global identity files.
+File tools refuse `.lich/config.json` and `.lich/profiles/` for reads and writes (`src/tools/guard.ts:76@13d1d98`), hard links to them included (#295). `list_dir` and `disk_usage` check their root and skip denied entries (`file_tool_denied`, `src/tools/guard.ts:150@13d1d98`). With `work_dir` = home these paths are the global identity files.
 
 ## Two kinds of "profile"
 

@@ -22,6 +22,31 @@ describe("layout_component_ids", () => {
     expect(layout_component_ids(null)).toBeNull();
     expect(layout_component_ids({ panels: {} })).toBeNull();
     expect(layout_component_ids({ grid: {}, panels: { a: "bad" } })).toBeNull();
+    expect(layout_component_ids({ grid: [], panels: {} })).toBeNull();
+    expect(layout_component_ids({ grid: {}, panels: [] })).toBeNull();
+  });
+
+  it("uses the panel key when contentComponent is missing or not a string", () => {
+    const data = {
+      grid: { root: {} },
+      panels: {
+        "lich.chat": { id: "lich.chat" },
+        "lich.scratch": { id: "lich.scratch", contentComponent: 3 },
+      },
+    };
+    expect(layout_component_ids(data)).toEqual(["lich.chat", "lich.scratch"]);
+    expect(can_restore_layout(data, new Set(["lich.chat", "lich.scratch"]))).toBe(true);
+    expect(can_restore_layout(data, new Set(["lich.chat"]))).toBe(false);
+  });
+
+  it("rejects a blank contentComponent as corrupt", () => {
+    const blank = {
+      grid: {},
+      panels: { "lich.chat": { contentComponent: "" } },
+    };
+    expect(layout_component_ids(blank)).toBeNull();
+    expect(can_restore_layout(blank, new Set(["lich.chat"]))).toBe(false);
+    expect(missing_registered_ids(blank, new Set(["lich.chat"]))).toBeNull();
   });
 });
 
@@ -66,5 +91,9 @@ describe("missing_registered_ids", () => {
 
   it("returns null for corrupt payloads", () => {
     expect(missing_registered_ids(null, new Set(["lich.chat"]))).toBeNull();
+  });
+
+  it("lists nothing missing when every registered pane is saved", () => {
+    expect(missing_registered_ids(sample, new Set(["lich.chat", "lich.scratch"]))).toEqual([]);
   });
 });

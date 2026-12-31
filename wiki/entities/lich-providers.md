@@ -1,10 +1,10 @@
 ---
 title: Lich providers and failover
 created: 2026-09-23
-updated: 2026-10-03
+updated: 2026-12-30
 type: entity
 tags: [providers, runtime, performance]
-sources: [raw/audits/2026-09-23-core-engine-audit.md, raw/audits/2026-10-02-decision-models-ollama-research.md, "#148", "#152", "#154"]
+sources: [raw/audits/2026-09-23-core-engine-audit.md, raw/audits/2026-10-02-decision-models-ollama-research.md, "#148", "#152", "#154", "#247", "#302"]
 confidence: high
 ---
 
@@ -23,6 +23,7 @@ Since #154, an optional `models` block names provider chains per role (`src/agen
 - The errors are classified correctly.
 - Consecutive tool results are merged into one Anthropic user turn (`anthropic.ts:203-233@77bc148`).
 - v0.9.0 adds `provider_content` so Anthropic thinking blocks round-trip.
+- Tool arguments that are not a JSON object (an array, a number, `null` as text) are never run; the call is dropped with a note (`src/providers/http.ts:141@13d1d98`, #247). Missing or empty arguments still mean `{}`.
 
 ## Ollama: local and ollama.com cloud
 
@@ -37,7 +38,7 @@ Since #154, an optional `models` block names provider chains per role (`src/agen
 - **No `cache_control`.** See [[prompt-cache-tiers]].
 - **Content is string-only,** so there is no vision.
 - **An `overflow` error fails over** instead of compressing and retrying.
-- **P-9:** an OpenAI response with no tool id becomes `""`, the "jitter" is deterministic, and there is no memory of provider health.
+- **P-9:** the "jitter" is deterministic, and there is no memory of provider health. A missing OpenAI tool id is now generated (`src/providers/openai.ts:282@13d1d98`), but a missing tool *name* still becomes `""` in all three clients (#302).
 - **About 150 lines of duplicated HTTP and error helpers** across the three clients. This is the one DRY fix recommended in [[0004-dry-policy]].
 
 Related: [[lich-agent-loop]], [[lich-vs-hermes]].

@@ -88,41 +88,95 @@ describe("S-2 SSRF helpers", () => {
     expect(is_blocked_ip("10.0.0.1")).toBe(true);
     expect(is_blocked_ip("169.254.169.254")).toBe(true);
     expect(is_blocked_ip("8.8.8.8")).toBe(false);
+    for (const address of ["1.2.3.256", "1.2.3", "8.8.8.8.8", ""]) {
+      expect(is_blocked_ip(address), address).toBe(true);
+    }
   });
 
   it("blocks CGNAT, shared-space, multicast, and IPv4-mapped loopback", () => {
     const blocked = [
       "0.0.0.0",
+      "0.0.0.1",
+      "0.255.255.255",
+      "10.255.255.255",
+      "127.0.0.2",
+      "127.255.255.255",
       "172.16.0.1",
       "172.31.255.255",
+      "192.168.0.1",
+      "192.168.255.255",
+      "169.254.0.1",
+      "169.254.255.255",
       "100.64.0.1",
       "100.127.255.255",
+      "224.0.0.0",
       "224.0.0.1",
+      "240.0.0.1",
       "255.255.255.255",
       "::",
       "::1",
       "::ffff:127.0.0.1",
+      "::ffff:127.0.0.2",
+      "::ffff:0.255.255.255",
       "::ffff:10.1.2.3",
       "::ffff:169.254.169.254",
+      "::ffff:192.168.0.1",
+      "::ffff:100.64.0.1",
+      "::ffff:100.127.255.255",
+      "::ffff:172.16.0.1",
+      "::ffff:172.31.255.255",
+      "::ffff:224.0.0.1",
+      "::ffff:7f00:1",
+      "::ffff:a00:1",
+      "::ffff:ac10:1",
+      "::ffff:a9fe:a9fe",
+      "::ffff:c0a8:1",
+      "::FFFF:127.0.0.1",
+      "::FFFF:10.1.2.3",
       "fe80::1",
+      "FE80::1",
+      "febf::1",
       "fc00::1",
       "fd12:3456::1",
+      "fdff::1",
       "not-an-ip",
     ];
     for (const address of blocked) {
       expect(is_blocked_ip(address), address).toBe(true);
     }
     const public_addrs = [
+      "11.0.0.1",
+      "126.255.255.255",
+      "128.0.0.0",
+      "1.0.0.1",
+      "9.255.255.255",
       "172.15.255.255",
       "172.32.0.1",
+      "192.167.255.255",
+      "192.169.0.1",
+      "169.253.255.255",
+      "169.255.0.1",
       "100.63.0.1",
       "100.128.0.1",
       "223.0.0.1",
+      "223.255.255.255",
       "::ffff:8.8.8.8",
+      "::FFFF:8.8.8.8",
+      "::ffff:1.1.1.1",
       "::ffff:808:808",
+      "::ffff:192.169.0.1",
+      "::ffff:100.63.255.255",
+      "::ffff:100.128.0.1",
+      "::ffff:172.15.255.255",
+      "::ffff:172.32.0.1",
+      "::ffff:192.167.255.255",
+      "::ffff:223.255.255.255",
       "64:ff9b::808:808",
       "2002:808:808::",
       "2001:4860:4860::8888",
+      "fe00::1",
+      "fe7f::1",
+      "fbff::1",
     ];
     for (const address of public_addrs) {
       expect(is_blocked_ip(address), address).toBe(false);
@@ -166,9 +220,21 @@ describe("S-2 SSRF helpers", () => {
       return;
     }
     await expect(resolve_public_ip("::ffff:127.0.0.1")).rejects.toThrow(/blocked_url/);
+    await expect(resolve_public_ip("::ffff:7f00:1")).rejects.toThrow("blocked_url: ::ffff:7f00:1");
+    await expect(resolve_public_ip("[::ffff:7f00:1]")).rejects.toThrow("blocked_url: ::ffff:7f00:1");
     await expect(resolve_public_ip("100.64.0.1")).rejects.toThrow(/blocked_url/);
     await expect(resolve_public_ip("172.16.0.1")).rejects.toThrow(/blocked_url/);
+    await expect(resolve_public_ip("192.168.1.20")).rejects.toThrow(/blocked_url: 192\.168\.1\.20/);
+    await expect(resolve_public_ip("::ffff:192.168.0.1")).rejects.toThrow(/blocked_url/);
+    await expect(resolve_public_ip("[::ffff:100.64.0.1]")).rejects.toThrow(/blocked_url/);
+    await expect(resolve_public_ip("::FFFF:10.1.2.3")).rejects.toThrow(/blocked_url/);
+    await expect(resolve_public_ip("FE80::1")).rejects.toThrow(/blocked_url/);
+    await expect(resolve_public_ip("224.0.0.0")).rejects.toThrow(/blocked_url: 224\.0\.0\.0/);
     await expect(resolve_public_ip("8.8.8.8")).resolves.toBe("8.8.8.8");
+    await expect(resolve_public_ip("::ffff:172.32.0.1")).resolves.toBe("::ffff:172.32.0.1");
+    await expect(resolve_public_ip("fbff::1")).resolves.toBe("fbff::1");
+    await expect(resolve_public_ip("::FFFF:8.8.8.8")).resolves.toBe("::FFFF:8.8.8.8");
+    await expect(resolve_public_ip("223.255.255.255")).resolves.toBe("223.255.255.255");
   });
 
   it("rejects localhost resolution when private URLs are disallowed", async () => {
@@ -477,6 +543,51 @@ describe("S-4 terminal env scrub", () => {
     expect(scrubbed.LICH_DISCORD_BOT_TOKEN).toBeUndefined();
     expect(scrubbed.LICH_TELEGRAM_BOT_TOKEN).toBeUndefined();
     expect(scrubbed.LICH_TWITCH_OAUTH_TOKEN).toBeUndefined();
+  });
+
+  it("drops password, credential, and auth names even when the case is mixed", () => {
+    const scrubbed = scrub_spawn_env(
+      {
+        PATH: "/usr/bin",
+        EMPTY: "",
+        OPTIONAL: undefined,
+        DB_PASSWORD: "from-process",
+        Api_Key: "mixed",
+        db_password: "pw-secret",
+      },
+      {
+        PATH: "/opt/bin",
+        DB_PASSWORD: "from-context",
+        AWS_CREDENTIAL: "cred-value",
+        PROXY_AUTH: "auth-value",
+        Github_Token: "gh-secret",
+        GITHUB_TOKEN: "ghp-test",
+        AWS_SECRET_ACCESS_KEY: "aws-test",
+        VISIBLE: "kept",
+      },
+    );
+    expect(scrubbed.PATH).toBe("/opt/bin");
+    expect(scrubbed.EMPTY).toBe("");
+    expect(scrubbed.VISIBLE).toBe("kept");
+    expect("OPTIONAL" in scrubbed).toBe(false);
+    expect(scrubbed.DB_PASSWORD).toBeUndefined();
+    expect(scrubbed.Api_Key).toBeUndefined();
+    expect(scrubbed.db_password).toBeUndefined();
+    expect(scrubbed.AWS_CREDENTIAL).toBeUndefined();
+    expect(scrubbed.PROXY_AUTH).toBeUndefined();
+    expect(scrubbed.Github_Token).toBeUndefined();
+    expect(scrubbed.GITHUB_TOKEN).toBeUndefined();
+    expect(scrubbed.AWS_SECRET_ACCESS_KEY).toBeUndefined();
+    const flat = Object.values(scrubbed).join(" ");
+    expect(flat).not.toContain("from-process");
+    expect(flat).not.toContain("from-context");
+    expect(flat).not.toContain("cred-value");
+    expect(flat).not.toContain("auth-value");
+    expect(flat).not.toContain("pw-secret");
+    expect(flat).not.toContain("gh-secret");
+    expect(flat).not.toContain("ghp-test");
+    expect(flat).not.toContain("aws-test");
+    expect(flat).not.toContain("mixed");
   });
 });
 

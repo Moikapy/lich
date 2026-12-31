@@ -9,7 +9,7 @@ import { create_prompt_submit_settle } from "./prompt_submit_settle";
 import { submit_notice_blocks } from "./submit_notices";
 import { event_blocks } from "./event_blocks";
 import { cleared_chat_local_state } from "./chat_local_state";
-import { user_block } from "./transcript";
+import { error_notice_block, tool_result_block, user_block } from "./transcript";
 import { INITIAL_UI_STATE, type HistoryBlock, type UiState } from "./types";
 
 const usage = (total_tokens: number) => ({
@@ -267,6 +267,36 @@ describe("error_text", () => {
     expect(error_text({ message: 12 })).toBe("unknown error");
     expect(error_text(new Error("live"))).toBe("live");
     expect(error_text("plain")).toBe("plain");
+    expect(error_text({ message: "" })).toBe("unknown error");
+    expect(error_text([])).toBe("unknown error");
+    expect(error_text([1, 2])).toBe("unknown error");
+    expect(error_text(null)).toBe("null");
+    expect(error_text(0)).toBe("0");
+    expect(error_text(false)).toBe("false");
+  });
+});
+
+describe("transcript caps", () => {
+  it("keeps a 300-char error and ellipsizes the next character", () => {
+    const exact = "e".repeat(300);
+    expect(error_notice_block(exact).lines[0]).toBe(`· error: ${exact}`);
+    const line = error_notice_block(`${exact}x`).lines[0] ?? "";
+    expect(line).toBe(`· error: ${"e".repeat(299)}…`);
+    expect(line.includes(`${exact}x`)).toBe(false);
+  });
+
+  it("ellipsizes long tool args and output", () => {
+    const block = tool_result_block(
+      { id: "1", name: "shell", args: { cmd: "x".repeat(100) } },
+      false,
+      "y".repeat(130),
+    );
+    expect(block.role).toBe("error");
+    expect(block.lines[0]).toContain("…");
+    expect(block.lines[0]?.includes("x".repeat(100))).toBe(false);
+    expect(block.lines[1]).toContain("error");
+    expect(block.lines[1]).toContain("…");
+    expect(block.lines[1]?.includes("y".repeat(130))).toBe(false);
   });
 });
 
@@ -380,6 +410,36 @@ describe("parse_wire_event", () => {
     expect(parse_wire_event({ type: "llm_end", turn: 1, result: {} })).toBeUndefined();
     expect(
       parse_wire_event({
+        type: "llm_end",
+        turn: 1,
+        result: { usage: { prompt_tokens: "1", completion_tokens: 2, total_tokens: 3 } },
+      }),
+    ).toBeUndefined();
+    expect(parse_wire_event({ type: "compress_start", estimated_tokens: "10" })).toBeUndefined();
+    expect(
+      parse_wire_event({
+        type: "final",
+        message: { content: "done" },
+        result: { usage: { prompt_tokens: 1, completion_tokens: 1 } },
+      }),
+    ).toBeUndefined();
+    expect(
+      parse_wire_event({
+        type: "tool_call_start",
+        turn: 1,
+        call: { id: 1, name: "shell", args: {} },
+      }),
+    ).toBeUndefined();
+    expect(
+      parse_wire_event({
+        type: "tool_call_end",
+        turn: 1,
+        call: { id: "1", name: "shell", args: {} },
+        result: { ok: "true", output: "x" },
+      }),
+    ).toBeUndefined();
+    expect(
+      parse_wire_event({
         type: "tool_call_end",
         turn: 1,
         call: { id: "1", name: "shell", args: {} },
@@ -420,6 +480,37 @@ describe("parse_wire_event", () => {
       cancelled: true,
       call: { id: "1", name: "shell", args: {} },
     });
+    const ended = parse_wire_event({
+      type: "tool_call_end",
+      turn: 1,
+      call: { id: "1", name: "shell", args: null },
+      result: { ok: false, output: "nope", error: 4 },
+      cancelled: "true",
+      seq: "9",
+      session_id: "sess",
+    });
+    expect(ended?.type).toBe("tool_call_end");
+    if (ended?.type !== "tool_call_end") {
+      return;
+    }
+    expect(ended.cancelled).toBeUndefined();
+    expect(ended.result.error).toBeUndefined();
+    expect(ended.result.ok).toBe(false);
+    expect(ended.call.args).toEqual({});
+    expect(ended.session_id).toBe("sess");
+    expect(ended.seq).toBeUndefined();
+    expect(
+      parse_wire_event({
+        type: "compress_end",
+        summary_chars: 4,
+        usage: { prompt_tokens: 1 },
+      }),
+    ).toEqual({ type: "compress_end", summary_chars: 4, usage: undefined });
+    const numeric_error = parse_wire_event({ type: "error", error: 0 });
+    expect(numeric_error?.type).toBe("error");
+    if (numeric_error?.type === "error") {
+      expect(error_text(numeric_error.error)).toBe("0");
+    }
   });
 });
 

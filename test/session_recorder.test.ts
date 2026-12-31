@@ -5,8 +5,9 @@ import { mkdir, mkdtemp, readFile, rm } from "node:fs/promises";
 import path from "node:path";
 import { afterAll, describe, expect, it } from "vitest";
 import type { AgentEventBody } from "../src/agent/events.js";
-import { create_session_recorder } from "../src/session/recorder.js";
-import { open_session, read_session_messages, type SessionRecord } from "../src/session/store.js";
+import { create_session_recorder, mark_session_seeded } from "../src/session/recorder.js";
+import { open_session, read_session_messages, type SessionHandle, type SessionRecord } from "../src/session/store.js";
+import { set_log_level } from "../src/util/log.js";
 import { TMP_BASE } from "./helpers/tmp_base.js";
 
 const temp_dirs: string[] = [];
@@ -211,5 +212,145 @@ describe("session recorder", () => {
       "user:b",
       "assistant:reply-b",
     ]);
+  });
+
+  it("does not prepend system_prompt when history already has a system message", async () => {
+    const dir = await make_temp_dir();
+    const handle = await open_session(dir, "has-system");
+    const recorder = create_session_recorder(handle);
+    await recorder.seed({
+      input: "now",
+      history: [
+        { role: "system", content: "from-history" },
+        { role: "user", content: "prior" },
+      ],
+      system_prompt: "fresh",
+      owned: true,
+    });
+    await recorder.flush();
+    const records = await read_records(handle.path);
+    const lines = records.map((record) => {
+      if (record.message === undefined) {
+        return `meta:${String(record.meta?.event)}`;
+      }
+      const content = "content" in record.message ? record.message.content : "";
+      return `${record.message.role}:${content}`;
+    });
+    expect(lines).toEqual([
+      "meta:run_start",
+      "system:from-history",
+      "user:prior",
+      "user:now",
+    ]);
+    expect(lines.includes("system:fresh")).toBe(false);
+  });
+
+  it("still writes history when an owned run seeds a handle already marked seeded", async () => {
+    const dir = await make_temp_dir();
+    const handle = await open_session(dir, "owned-mark");
+    mark_session_seeded(handle);
+    const recorder = create_session_recorder(handle);
+    await recorder.seed({
+      input: "next",
+      history: [
+        { role: "user", content: "prior" },
+        { role: "assistant", content: "kept" },
+      ],
+      system_prompt: "sys",
+      owned: true,
+    });
+    recorder.on_event(llm_end("reply"));
+    await recorder.flush();
+    const messages = await read_session_messages(handle.path);
+    expect(messages.map((message) => `${message.role}:${"content" in message ? message.content : ""}`)).toEqual([
+      "system:sys",
+      "user:prior",
+      "assistant:kept",
+      "user:next",
+      "assistant:reply",
+    ]);
+  });
+
+  it("keeps an empty tool-call assistant and a failed tool, and drops non-transcript events", async () => {
+    const dir = await make_temp_dir();
+    const handle = await open_session(dir, "tool-fail");
+    const recorder = create_session_recorder(handle);
+    await recorder.seed({
+      input: "go",
+      history: [],
+      system_prompt: undefined,
+      owned: true,
+    });
+    recorder.on_event({ type: "turn_start", turn: 1 });
+    recorder.on_event({ type: "error", error: { kind: "Error", message: "SECRET_ERR" } });
+    recorder.on_event(llm_end("", true));
+    recorder.on_event(tool_call_end(false));
+    recorder.on_event({
+      type: "final",
+      message: { role: "assistant", content: "SECRET_FINAL" },
+      result: {
+        message: { role: "assistant", content: "SECRET_FINAL" },
+        usage: { prompt_tokens: 0, completion_tokens: 0, total_tokens: 0 },
+        finish_reason: "stop",
+        model: "mock",
+        provider_name: "mock",
+      },
+    });
+    recorder.on_event({ type: "compress_end", summary_chars: 0 });
+    recorder.on_event({ type: "run_end", stopped_reason: "final", turns_used: 1 });
+    await recorder.flush();
+
+    const raw = await readFile(handle.path, "utf8");
+    expect(raw.includes("SECRET_ERR")).toBe(false);
+    expect(raw.includes("SECRET_FINAL")).toBe(false);
+    expect(raw.includes("turn_start")).toBe(false);
+    const records = await read_records(handle.path);
+    expect(records.some((record) => record.meta?.event === "compress_end" && record.meta.summary_chars === 0)).toBe(true);
+    expect(records.some((record) => record.meta?.event === "run_end")).toBe(false);
+    const messages = await read_session_messages(handle.path);
+    expect(messages.map((message) => message.role)).toEqual(["user", "assistant", "tool"]);
+    expect(messages[1]).toMatchObject({
+      role: "assistant",
+      content: "",
+      tool_calls: [{ id: "c1", name: "read_file", args: { path: "a.txt" } }],
+    });
+    expect(messages[2]).toMatchObject({ role: "tool", tool_call_id: "c1", is_error: true });
+  });
+
+  it("keeps seed, flush, and finish resolved when append rejects", async () => {
+    set_log_level("error");
+    try {
+      const records: SessionRecord[] = [];
+      let fail_remaining = 1;
+      const handle: SessionHandle = {
+        id: "broken",
+        path: "/unused/broken.jsonl",
+        append: async (record) => {
+          if (fail_remaining > 0) {
+            fail_remaining -= 1;
+            throw new Error("disk full");
+          }
+          records.push(record);
+        },
+      };
+      const recorder = create_session_recorder(handle);
+      await recorder.seed({
+        input: "hi",
+        history: [],
+        system_prompt: "sys",
+        owned: true,
+      });
+      expect(records.map((record) => record.message?.content)).toEqual(["sys", "hi"]);
+      fail_remaining = 1;
+      recorder.on_event(llm_end("one"));
+      recorder.on_event(llm_end("two"));
+      await recorder.flush();
+      await recorder.finish("final", { prompt_tokens: 1, completion_tokens: 1, total_tokens: 2 });
+      expect(records.filter((record) => record.message?.role === "assistant").map((record) => record.message?.content)).toEqual([
+        "two",
+      ]);
+    } finally {
+      set_log_level("info");
+    }
   });
 });

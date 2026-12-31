@@ -1,10 +1,10 @@
 ---
 title: Lich MCP client and catalog
 created: 2026-09-23
-updated: 2026-09-23
+updated: 2026-12-30
 type: entity
 tags: [mcp, editor, engines, tools]
-sources: [raw/audits/2026-09-23-core-engine-audit.md, raw/audits/2026-09-23-game-surface-audit.md]
+sources: [raw/audits/2026-09-23-core-engine-audit.md, raw/audits/2026-09-23-game-surface-audit.md, "#203", "#269", "#300"]
 confidence: high
 ---
 
@@ -15,6 +15,10 @@ confidence: high
 - a refuse-list, which drops dangerous tools such as Redot's `execute`
 - a catalog in `optional-mcps/`
 - `lich mcp add/edit/list`
+
+**Stdio commands** are checked before anything is spawned: no shells, downloaders, or inline code. Inline-code flags are listed per interpreter (`php -r`, `perl -E`, `node -p`, …) and only count before the script name, so `node server.js -p 3000` is fine (`src/mcp/mcp_refuse.ts:36-44@13d1d98`, #300). This guards against mistakes; it is not a security boundary.
+
+A server that closes its pipe fails the pending calls with `mcp closed the pipe`. Under Bun that used to crash Lich (`src/mcp/mcp_stdio_bun.ts:4@13d1d98`, #269).
 
 Tools are registered as `mcp_<server>_<tool>`, and connections are attached once per Agent.
 

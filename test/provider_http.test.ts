@@ -139,6 +139,10 @@ describe("provider http helpers", () => {
 
     const fractional = await to_http_error(http_response(429, "slow", { "retry-after": "1.6" }), "openai");
     expect(fractional.retry_after_ms).toBe(1600);
+
+    const immediate = await to_http_error(http_response(429, "now", { "retry-after": "0" }), "openai");
+    expect(immediate.kind).toBe("rate_limit");
+    expect(immediate.retry_after_ms).toBe(0);
   });
 
   it("uses the caller overflow pattern and truncates long error bodies", async () => {
