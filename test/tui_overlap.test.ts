@@ -52,7 +52,12 @@ function fake_tty() {
     stdin.pending.push("\r", "\r");
     stdin.emit("readable");
   };
-  return { stdin, stdout, type, enter_twice };
+  const enter = async (): Promise<void> => {
+    stdin.pending.push("\r");
+    stdin.emit("readable");
+    await new Promise((resolve) => setTimeout(resolve, 20));
+  };
+  return { stdin, stdout, type, enter, enter_twice };
 }
 
 describe("TUI overlapping submit", () => {
@@ -119,6 +124,68 @@ describe("TUI overlapping submit", () => {
       const raw = await readFile(session.path, "utf8");
       expect(raw).toContain("hello");
       expect(raw).toContain("reply-once");
+    } finally {
+      instance.unmount();
+      agent.close();
+    }
+  });
+
+  it("starts a later turn after the first one finishes", async () => {
+    await mkdir(TMP_BASE, { recursive: true });
+    const dir = await mkdtemp(path.join(TMP_BASE, "tui-overlap-next-"));
+    dirs.push(dir);
+    const session = await open_session(dir, "tui");
+    let calls = 0;
+    const agent = create_agent({
+      work_dir: dir,
+      session_dir: dir,
+      providers: [
+        {
+          kind: "openai_compat",
+          name: "fake",
+          model: "fake",
+          api_key: "sk-test",
+          base_url: "http://mock.local/v1",
+          fetch_fn: async () => {
+            calls += 1;
+            const reply = calls === 1 ? "reply-once" : "reply-twice";
+            return new Response(
+              JSON.stringify({
+                id: "x",
+                choices: [{ message: { role: "assistant", content: reply }, finish_reason: "stop" }],
+                usage: { prompt_tokens: 1, completion_tokens: 1, total_tokens: 2 },
+              }),
+              { headers: { "content-type": "application/json" } },
+            );
+          },
+        },
+      ],
+    });
+    const tty = fake_tty();
+    const instance = render(
+      createElement(TuiApp, { agent, theme: LICH_THEME, session }),
+      {
+        stdin: tty.stdin as unknown as NodeJS.ReadStream,
+        stdout: tty.stdout as unknown as NodeJS.WriteStream,
+        exitOnCtrlC: false,
+        patchConsole: false,
+        debug: true,
+      },
+    );
+    try {
+      await tty.type("hello");
+      await tty.enter();
+      await vi.waitFor(async () => expect(await readFile(session.path, "utf8")).toContain("reply-once"), WAIT);
+      await vi.waitFor(() => expect(tty.stdout.frame).toContain("›"), WAIT);
+      await tty.type("again");
+      await tty.enter();
+      await vi.waitFor(async () => expect(await readFile(session.path, "utf8")).toContain("reply-twice"), WAIT);
+      expect(calls).toBe(2);
+      const messages = await read_session_messages(session.path);
+      expect(messages.filter((message) => message.role === "user").map((message) => message.content)).toEqual([
+        "hello",
+        "again",
+      ]);
     } finally {
       instance.unmount();
       agent.close();
