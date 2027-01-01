@@ -298,6 +298,8 @@ describe("S-2 SSRF helpers", () => {
       await expect(resolve_public_ip("127.0.0.1")).rejects.toThrow(/blocked_url/);
       process.env["LICH_ALLOW_PRIVATE_URLS"] = "1";
       await expect(resolve_public_ip("127.0.0.1")).resolves.toBe("127.0.0.1");
+      const local = await resolve_public_ip("localhost");
+      expect(local === "127.0.0.1" || local === "::1").toBe(true);
     } finally {
       restore_private_url_env(saved);
     }

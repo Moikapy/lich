@@ -332,6 +332,8 @@ describe("serve websocket transport", () => {
       upgrade_request(token, `[::ffff:127.0.0.1]:${boot.port}`),
     );
     expect(mapped).toBe(403);
+    const malformed = await read_upgrade_status(boot.port, upgrade_request(token, "["));
+    expect(malformed).toBe(403);
   });
 
   it("accepts a loopback Host alias and prefers the header token over the query", async () => {

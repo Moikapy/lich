@@ -78,4 +78,54 @@ describe("CommandBar", () => {
       bar.unmount();
     }
   });
+
+  it("does not submit a blank or whitespace-only line", async () => {
+    const bar = await render_bar(false);
+    try {
+      await bar.press("   ");
+      await vi.waitFor(() => expect(bar.stdout.frame).toContain("   "));
+      await bar.press("\r");
+      expect(bar.on_submit).not.toHaveBeenCalled();
+    } finally {
+      bar.unmount();
+    }
+  });
+
+  it("turns pasted newlines into spaces and deletes with backspace", async () => {
+    const bar = await render_bar(false);
+    try {
+      await bar.press("hello\nworld");
+      await vi.waitFor(() => expect(bar.stdout.frame).toContain("hello world"));
+      await bar.press("\u007f");
+      await vi.waitFor(() => expect(bar.stdout.frame).toContain("hello worl"));
+      expect(bar.stdout.frame).not.toContain("hello world");
+      await bar.press("\r");
+      expect(bar.on_submit).toHaveBeenCalledWith("hello worl");
+    } finally {
+      bar.unmount();
+    }
+  });
+
+  it("recalls earlier submits with up and down", async () => {
+    const bar = await render_bar(false);
+    try {
+      await bar.press("first");
+      await vi.waitFor(() => expect(bar.stdout.frame).toContain("first"));
+      await bar.press("\r");
+      await bar.press("second");
+      await vi.waitFor(() => expect(bar.stdout.frame).toContain("second"));
+      await bar.press("\r");
+      expect(bar.on_submit.mock.calls.map((call) => call[0])).toEqual(["first", "second"]);
+      await bar.press("\u001b[A");
+      await vi.waitFor(() => expect(bar.stdout.frame).toContain("second"));
+      await bar.press("\u001b[A");
+      await vi.waitFor(() => expect(bar.stdout.frame).toContain("first"));
+      await bar.press("\u001b[B");
+      await vi.waitFor(() => expect(bar.stdout.frame).toContain("second"));
+      await bar.press("\r");
+      expect(bar.on_submit).toHaveBeenLastCalledWith("second");
+    } finally {
+      bar.unmount();
+    }
+  });
 });
