@@ -17,6 +17,9 @@
   link (another name of it may be a secret).
 - MCP stdio entries are refused when they pass inline code through `php -r`,
   `perl -E`, or `node` / `bun` `-p` / `--print` (#203).
+- MCP stdio refuse checks treat versioned interpreters (`python3.12`) and
+  clustered or attached short eval flags (`python3 -Ic`, `python3 -cprint(1)`)
+  the same as `python3 -c`.
 - `lich serve` stays up when a client sends a WebSocket frame over the 1 MiB
   cap. That socket is closed and the error logged; other sessions keep running.
 - Context compression that returns an empty or blank summary no longer drops
