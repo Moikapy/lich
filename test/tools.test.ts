@@ -1020,6 +1020,27 @@ describe("symlink confinement", () => {
     expect(await read_temp(tmp_root, ".lich/config.json")).toContain("sk-walk-secret");
     expect(await read_temp(tmp_root, ".lich/profiles/team/soul.md")).toBe("walk-soul\n");
   });
+
+  it("fails closed when .lich/profiles cannot be listed", async () => {
+    await write_temp(tmp_root, ".lich/profiles/coder.md", "unreadable-soul\n");
+    linkSync(path.join(tmp_root, ".lich", "profiles", "coder.md"), path.join(tmp_root, "soul_blocked.md"));
+    const profiles = path.join(tmp_root, ".lich", "profiles");
+    chmodSync(profiles, 0);
+    const registry = new ToolRegistry();
+    register_builtin_tools(registry);
+    const executor = make_executor(registry);
+    try {
+      const soul_read = await executor.execute("read_file", { path: "soul_blocked.md" });
+      expect(soul_read.ok).toBe(false);
+      expect(soul_read.output).toBe("");
+      expect(soul_read.error?.includes("EACCES")).toBe(true);
+      expect(soul_read.error?.startsWith("forbidden_path")).toBe(false);
+      expect(soul_read.error).not.toContain("unreadable-soul");
+    } finally {
+      chmodSync(profiles, 0o755);
+    }
+    expect(await read_temp(tmp_root, ".lich/profiles/coder.md")).toBe("unreadable-soul\n");
+  });
 });
 
 describe("forbidden file paths", () => {
