@@ -1033,6 +1033,8 @@ describe("symlink confinement", () => {
       const soul_read = await executor.execute("read_file", { path: "soul_blocked.md" });
       expect(soul_read.ok).toBe(false);
       expect(soul_read.output).toBe("");
+      expect(soul_read.error?.includes("EACCES")).toBe(true);
+      expect(soul_read.error?.startsWith("forbidden_path")).toBe(false);
       expect(soul_read.error).not.toContain("unreadable-soul");
     } finally {
       chmodSync(profiles, 0o755);
