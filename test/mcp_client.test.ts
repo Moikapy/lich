@@ -269,6 +269,13 @@ describe("mcp refusal", () => {
     expect(plan_stdio("lab", "Bash", ["-c", "id"], undefined)).toMatch(/shell 'bash'/);
     expect(plan_stdio("lab", "Pwsh", ["-c", "id"], undefined)).toMatch(/shell 'pwsh'/);
     expect(plan_stdio("lab", "python3", ["script.py", "-c=marker"], undefined)).toMatch(/eval flag '-c=marker'/);
+    expect(plan_stdio("lab", "python3.12", ["-c", "print(1)"], undefined)).toMatch(/eval flag '-c'/);
+    expect(plan_stdio("lab", "/usr/bin/python3.12", ["-c", "print(1)"], undefined)).toMatch(/eval flag '-c'/);
+    expect(plan_stdio("lab", "python3", ["-Ic", "print(1)"], undefined)).toMatch(/eval flag '-Ic'/);
+    expect(plan_stdio("lab", "python3", ["-cprint(1)"], undefined)).toMatch(/eval flag '-cprint\(1\)'/);
+    expect(plan_stdio("lab", "perl", ["-Eprint", "1"], undefined)).toMatch(/eval flag '-Eprint'/);
+    expect(refuse_stdio_command("python3.12", ["server.py"])).toBeUndefined();
+    expect(refuse_stdio_command("python3", ["-m", "http.server"])).toBeUndefined();
     expect(plan_stdio("lab", "php", ["-e", "echo 1"], undefined)).toMatch(/eval flag '-e'/);
     expect(plan_stdio("lab", "php", ["--eval=echo 1"], undefined)).toMatch(/eval flag '--eval=echo 1'/);
     expect(plan_stdio("lab", "node", ["-EncodedCommand", "YQ=="], undefined)).toMatch(/eval flag '-EncodedCommand'/);

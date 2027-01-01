@@ -30,23 +30,31 @@ const SHELLS = new Set([
   "powershell",
   "pwsh",
 ]);
-const INTERPRETERS = new Set(["node", "nodejs", "python", "python3", "python2", "ruby", "perl", "php"]);
 const EVAL_FLAGS = new Set(["-c", "-e", "--eval", "-Command", "-EncodedCommand"]);
 /** Inline-code flags that mean something else to other interpreters (`node -r` preloads). */
-const EVAL_FLAGS_BY_BASE: Record<string, readonly string[]> = {
+const EVAL_FLAGS_BY_KIND: Record<string, readonly string[]> = {
   node: ["-p", "-pe", "--print"],
-  nodejs: ["-p", "-pe", "--print"],
   bun: ["-p", "--print"],
   perl: ["-E"],
   php: ["-r"],
 };
 /** Options that take the next argument, so that argument is not the script name. */
-const VALUE_OPTIONS_BY_BASE: Record<string, readonly string[]> = {
+const VALUE_OPTIONS_BY_KIND: Record<string, readonly string[]> = {
   node: ["-r", "--require", "--import", "--loader", "--experimental-loader", "-C", "--conditions", "--env-file", "--env-file-if-exists"],
-  nodejs: ["-r", "--require", "--import", "--loader", "--experimental-loader", "-C", "--conditions", "--env-file", "--env-file-if-exists"],
   bun: ["-r", "--preload", "--require", "--import", "--conditions"],
   perl: ["-I", "-M", "-m"],
   php: ["-d"],
+};
+/** Short eval letters scanned in every arg, matching `-c` / `-e` which are refused past the script too. */
+const SHORT_EVAL_ANYWHERE: Record<string, string> = {
+  python: "c",
+  ruby: "e",
+  perl: "e",
+};
+/** Short eval letters that belong to the interpreter only before the script name. */
+const SHORT_EVAL_BEFORE_SCRIPT: Record<string, string> = {
+  perl: "E",
+  php: "r",
 };
 
 export interface McpEntryShape {
@@ -63,19 +71,56 @@ function flag_name(arg: string): string {
   return arg.split("=")[0] ?? arg;
 }
 
+/** Family name for eval checks, including versioned binaries such as `python3.12`. */
+function interpreter_kind(base: string): string | undefined {
+  if (base === "bun") {
+    return "bun";
+  }
+  if (base === "node" || base === "nodejs" || /^node\d+$/.test(base) === true) {
+    return "node";
+  }
+  if (base === "pypy" || /^pypy\d+$/.test(base) === true || /^python(\d+(\.\d+)*)?$/.test(base) === true) {
+    return "python";
+  }
+  if (base === "ruby" || /^ruby[\d.]+$/.test(base) === true) {
+    return "ruby";
+  }
+  if (base === "perl" || /^perl[\d.]+$/.test(base) === true) {
+    return "perl";
+  }
+  if (base === "php" || /^php[\d.]+$/.test(base) === true) {
+    return "php";
+  }
+  return undefined;
+}
+
+/** True for a clustered or attached short option (`-Ic`, `-cprint(1)`), not `--long`. */
+function short_cluster_has(arg: string, letters: string | undefined): boolean {
+  if (letters === undefined || arg.startsWith("-") === false || arg.startsWith("--") === true || arg.length < 2) {
+    return false;
+  }
+  for (const ch of arg.slice(1)) {
+    if (letters.includes(ch) === true) {
+      return true;
+    }
+  }
+  return false;
+}
+
 function refuse_eval_args(base: string, args: readonly string[]): string | undefined {
-  if (INTERPRETERS.has(base) === false && base !== "bun") {
+  const kind = interpreter_kind(base);
+  if (kind === undefined) {
     return undefined;
   }
   for (const arg of args) {
     const name = flag_name(arg);
-    if (EVAL_FLAGS.has(name) === true) {
+    if (EVAL_FLAGS.has(name) === true || short_cluster_has(arg, SHORT_EVAL_ANYWHERE[kind]) === true) {
       return `refused ${base} eval flag '${arg}'`;
     }
   }
   // Past the script name these belong to the script (`node server.js -p 3000`).
-  const own_flags = EVAL_FLAGS_BY_BASE[base] ?? [];
-  const value_options = VALUE_OPTIONS_BY_BASE[base] ?? [];
+  const own_flags = EVAL_FLAGS_BY_KIND[kind] ?? [];
+  const value_options = VALUE_OPTIONS_BY_KIND[kind] ?? [];
   let is_value = false;
   for (const arg of args) {
     if (is_value === true) {
@@ -85,7 +130,7 @@ function refuse_eval_args(base: string, args: readonly string[]): string | undef
     if (arg.startsWith("-") === false) {
       return undefined;
     }
-    if (own_flags.includes(flag_name(arg)) === true) {
+    if (own_flags.includes(flag_name(arg)) === true || short_cluster_has(arg, SHORT_EVAL_BEFORE_SCRIPT[kind]) === true) {
       return `refused ${base} eval flag '${arg}'`;
     }
     is_value = value_options.includes(arg);
