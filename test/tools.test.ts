@@ -811,12 +811,19 @@ describe("symlink confinement", () => {
     const listed = await executor.execute("list_dir", { path: "escape_link" });
     expect(listed.ok).toBe(false);
     expect(listed.error?.startsWith("path_escape")).toBe(true);
+    const grepped = await executor.execute("grep_files", { pattern: "leak", path: "escape_link/secret.txt" });
+    expect(grepped.ok).toBe(false);
+    expect(grepped.output).toBe("");
+    expect(grepped.error?.startsWith("path_escape")).toBe(true);
+    const usage = await executor.execute("disk_usage", { path: "escape_link" });
+    expect(usage.ok).toBe(false);
+    expect(usage.error?.startsWith("path_escape")).toBe(true);
   });
 
   it("does not walk a directory symlink that points outside the ward", async () => {
     const outside = await mkdtemp(path.join(TMP_BASE, "outside-alias-"));
     outside_dirs.push(outside);
-    await writeFile(path.join(outside, "outside-secret.txt"), "leak\n", "utf8");
+    await writeFile(path.join(outside, "outside-secret.txt"), "x".repeat(50_000), "utf8");
     await mkdir(path.join(tmp_root, "ward-link"), { recursive: true });
     symlinkSync(outside, path.join(tmp_root, "ward-link", "alias"));
     await writeFile(path.join(tmp_root, "ward-link", "local.txt"), "inside\n", "utf8");
@@ -829,6 +836,18 @@ describe("symlink confinement", () => {
     expect(listed.output).toContain("- alias (");
     expect(listed.output).not.toContain("d alias/");
     expect(listed.output).not.toContain("outside-secret.txt");
+    const usage = await executor.execute("disk_usage", { path: "ward-link" });
+    if (usage.error !== "du_unavailable") {
+      expect(usage.ok).toBe(true);
+      expect(usage.output).toContain("local.txt");
+      expect(usage.output).toContain("alias");
+      expect(usage.output).not.toContain("outside-secret.txt");
+      const total_line = usage.output.split("\n").find((line) => line.startsWith("TOTAL\t"));
+      const total = Number((total_line ?? "").slice("TOTAL\t".length));
+      // Following the alias would add the 50_000-byte outside file to TOTAL.
+      expect(total).toBeGreaterThan(0);
+      expect(total).toBeLessThan(10_000);
+    }
   });
 
   it("rejects writing through a symlink leaf that points outside", async () => {

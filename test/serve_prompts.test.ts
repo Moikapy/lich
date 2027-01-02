@@ -1830,6 +1830,62 @@ describe("serve prompt over websocket", () => {
       ws.close();
     }
   });
+
+  it("releases a controller armed for a prompt.submit whose session is missing", async () => {
+    const work_dir = await make_temp_dir("serve-ws-missing-submit");
+    const session_dir = path.join(work_dir, "sessions");
+    let fetch_calls = 0;
+    const fetch_fn: typeof fetch = async () => {
+      fetch_calls += 1;
+      return new Response(JSON.stringify(completion_body({ role: "assistant", content: "ran" }, "stop")), {
+        status: 200,
+      });
+    };
+    const server = create_serve_server({
+      port: 0,
+      boot_stdout: null,
+      session_dir,
+      agent: mock_agent(work_dir, fetch_fn),
+      version: "9.9.9",
+    });
+    servers.push(server);
+    const boot = await server.start();
+    const ws = await open_ws(`ws://127.0.0.1:${boot.port}/?token=${encodeURIComponent(boot.token)}`);
+    try {
+      const missing = await request_rpc(ws, {
+        jsonrpc: "2.0",
+        id: 1,
+        method: "prompt.submit",
+        params: { session_id: "missing", text: "nope" },
+      });
+      expect(missing.error).toMatchObject({ code: -32000, message: "session not found: missing" });
+      const abort_missing = await request_rpc(ws, {
+        jsonrpc: "2.0",
+        id: 2,
+        method: "prompt.abort",
+        params: { session_id: "missing" },
+      });
+      expect(abort_missing.result).toEqual({ session_id: "missing", aborted: false });
+      const create_resp = await request_rpc(ws, {
+        jsonrpc: "2.0",
+        id: 3,
+        method: "session.create",
+        params: { source: "test" },
+      });
+      const session_id = (create_resp.result as { session_id: string }).session_id;
+      const submit = await request_rpc(ws, {
+        jsonrpc: "2.0",
+        id: 4,
+        method: "prompt.submit",
+        params: { session_id, text: "hi" },
+      });
+      expect(submit.error).toBeUndefined();
+      expect((submit.result as { reply?: string }).reply).toBe("ran");
+      expect(fetch_calls).toBe(1);
+    } finally {
+      ws.close();
+    }
+  });
 });
 
 describe("run_serve signal cleanup", () => {
